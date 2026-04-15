@@ -1,10 +1,27 @@
 import { PageShell } from "@/components/page-shell";
 import { RealtimeRefresh } from "@/components/realtime-refresh";
+import { SetupNotice } from "@/components/setup-notice";
+import { hasSupabaseClientEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import type { ApplicationWithJobRow } from "@/lib/types";
 import { redirect } from "next/navigation";
 
 export default async function DashboardPage() {
+  if (!hasSupabaseClientEnv()) {
+    return (
+      <PageShell
+        eyebrow="Overview"
+        title="Track automation activity in one place"
+        description="The dashboard UI is available locally. Connect Supabase to unlock live application data."
+      >
+        <SetupNotice
+          title="Dashboard preview is ready"
+          description="The page shell and styling are loading correctly. Once local Supabase environment variables are configured, this page will show real match counts and application status data."
+        />
+      </PageShell>
+    );
+  }
+
   const supabase = await createClient();
   const {
     data: { user },

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { getResumeUploadErrorMessage, resumeBucketName } from "@/lib/resume-storage";
 import { createClient } from "@/lib/supabase/client";
 import type { ResumeRow } from "@/lib/types";
 
@@ -9,7 +10,7 @@ type ResumeUploadProps = {
   resumes: ResumeRow[];
 };
 
-const bucket = process.env.NEXT_PUBLIC_SUPABASE_RESUME_BUCKET ?? "resumes";
+const bucket = resumeBucketName;
 
 export function ResumeUpload({ userId, resumes: initialResumes }: ResumeUploadProps) {
   const supabase = createClient();
@@ -39,7 +40,7 @@ export function ResumeUpload({ userId, resumes: initialResumes }: ResumeUploadPr
     });
 
     if (uploadResult.error) {
-      setMessage(uploadResult.error.message);
+      setMessage(getResumeUploadErrorMessage(uploadResult.error.message, bucket));
       setIsUploading(false);
       return;
     }

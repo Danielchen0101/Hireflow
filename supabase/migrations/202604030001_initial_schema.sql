@@ -263,3 +263,5 @@ create policy "Users can insert own automation tasks"
 on public.automation_tasks
 for insert
 with check (auth.uid() = user_id);
+
+notify pgrst, 'reload schema';

@@ -1,10 +1,27 @@
 import { PageShell } from "@/components/page-shell";
 import { RealtimeRefresh } from "@/components/realtime-refresh";
+import { SetupNotice } from "@/components/setup-notice";
+import { hasSupabaseClientEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import type { ApplicationWithJobRow } from "@/lib/types";
 import { redirect } from "next/navigation";
 
 export default async function ApplicationsPage() {
+  if (!hasSupabaseClientEnv()) {
+    return (
+      <PageShell
+        eyebrow="Applications"
+        title="Monitor apply pipeline statuses"
+        description="The applications page is rendering locally. Connect Supabase to see queued and processed applications."
+      >
+        <SetupNotice
+          title="Applications preview is ready"
+          description="This page now opens cleanly in local preview mode. After Supabase is configured, it will show live application statuses from the current worker flow."
+        />
+      </PageShell>
+    );
+  }
+
   const supabase = await createClient();
   const {
     data: { user },

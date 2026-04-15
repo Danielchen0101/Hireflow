@@ -1,10 +1,27 @@
 import { PageShell } from "@/components/page-shell";
+import { SetupNotice } from "@/components/setup-notice";
+import { hasSupabaseClientEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import type { ProfileRow, UserPreferencesRow } from "@/lib/types";
 import { OnboardingForm } from "./onboarding-form";
 import { redirect } from "next/navigation";
 
 export default async function OnboardingPage() {
+  if (!hasSupabaseClientEnv()) {
+    return (
+      <PageShell
+        eyebrow="Profile"
+        title="Collect user profile and preferences"
+        description="The onboarding page is rendering locally. Connect Supabase to save profile and preference data."
+      >
+        <SetupNotice
+          title="Profile setup preview is ready"
+          description="This page can now be opened reliably in local preview mode. Once Supabase environment variables are configured, the onboarding form will read and save real user data."
+        />
+      </PageShell>
+    );
+  }
+
   const supabase = await createClient();
   const {
     data: { user },

@@ -1,5 +1,6 @@
 node_modules
 .next
+apps/web/.next-dev
 .turbo
 .env
 .env.local
@@ -12,3 +13,4 @@ __pycache__/
 .pytest_cache/
 .venv/
 supabase/.temp/
+test-results/

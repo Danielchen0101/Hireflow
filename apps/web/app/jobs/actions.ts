@@ -1,10 +1,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { computeJobMatch } from "@/lib/matching";
-import { mockJobs } from "@/lib/mock-jobs";
 import type { ApplicationRow, JobPostRow, ProfileRow, ResumeRow, UserPreferencesRow } from "@/lib/types";
 
 async function requireUser() {
@@ -20,13 +19,16 @@ async function requireUser() {
   return { supabase, user };
 }
 
-export async function seedMockJobsAction() {
-  const admin = createAdminClient();
-  await admin.from("job_posts").upsert(mockJobs, { onConflict: "source,external_job_id" });
-  revalidatePath("/jobs");
+function normalizeJobsReturnTo(value: string | null) {
+  if (!value || !value.startsWith("/jobs")) {
+    return "/jobs";
+  }
+
+  return value;
 }
 
-export async function refreshMatchesAction() {
+export async function refreshMatchesAction(formData: FormData) {
+  const returnTo = normalizeJobsReturnTo(String(formData.get("returnTo") ?? ""));
   const { supabase, user } = await requireUser();
 
   const [{ data: profile }, { data: preferences }, { data: jobs }] = await Promise.all([
@@ -48,6 +50,7 @@ export async function refreshMatchesAction() {
 
   if (!profile || !jobs) {
     revalidatePath("/jobs");
+    redirect(returnTo);
     return;
   }
 
@@ -91,6 +94,7 @@ export async function refreshMatchesAction() {
   await supabase.from("job_matches").upsert(matches, { onConflict: "user_id,job_post_id" });
   revalidatePath("/jobs");
   revalidatePath("/dashboard");
+  redirect(returnTo);
 }
 
 export async function applyToJobAction(formData: FormData) {
