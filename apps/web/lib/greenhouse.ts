@@ -19,11 +19,13 @@ import type {
   GreenhouseJobsResult,
   GreenhouseJobSummary,
   GreenhouseWorkModeFilter,
+  SupportingDocumentEntry,
   GreenhouseSubmitResult,
   ProfileRow,
   ResumeRow,
   UserPreferencesRow,
 } from "@/lib/types";
+import { generateApplicationQuestionAnswers } from "@/lib/ai/gemini";
 
 const GREENHOUSE_API_BASE_URL = "https://boards-api.greenhouse.io/v1";
 const greenhouseBoardToken = process.env.GREENHOUSE_BOARD_TOKEN?.trim();
@@ -45,6 +47,13 @@ type GreenhouseFieldOptionResponse = {
   label?: string | null;
 };
 
+type GreenhouseDemographicAnswerOptionResponse = {
+  id?: number | null;
+  label?: string | null;
+  free_form?: boolean | null;
+  decline_to_answer?: boolean | null;
+};
+
 type GreenhouseFieldResponse = {
   name?: string | null;
   type?: string | null;
@@ -55,6 +64,20 @@ type GreenhouseQuestionResponse = {
   label?: string | null;
   required?: boolean | null;
   fields?: GreenhouseFieldResponse[] | null;
+};
+
+type GreenhouseDemographicQuestionResponse = {
+  id?: number | null;
+  label?: string | null;
+  required?: boolean | null;
+  type?: string | null;
+  answer_options?: GreenhouseDemographicAnswerOptionResponse[] | null;
+};
+
+type GreenhouseDemographicQuestionsResponse = {
+  header?: string | null;
+  description?: string | null;
+  questions?: GreenhouseDemographicQuestionResponse[] | null;
 };
 
 type GreenhouseJobResponse = {
@@ -79,6 +102,7 @@ type GreenhouseJobResponse = {
     | null;
   questions?: GreenhouseQuestionResponse[] | null;
   location_questions?: GreenhouseQuestionResponse[] | null;
+  demographic_questions?: GreenhouseDemographicQuestionsResponse | GreenhouseQuestionResponse[] | null;
 };
 
 type GreenhouseJobsResponse = {
@@ -159,6 +183,38 @@ function mapQuestions(questions: GreenhouseQuestionResponse[] | null | undefined
     .filter((question) => question.fields.length > 0);
 }
 
+function mapDemographicQuestions(
+  demographicQuestions: GreenhouseDemographicQuestionsResponse | GreenhouseQuestionResponse[] | null | undefined,
+): GreenhouseJobQuestion[] {
+  if (Array.isArray(demographicQuestions)) {
+    return mapQuestions(demographicQuestions);
+  }
+
+  return (demographicQuestions?.questions ?? [])
+    .map((question) => ({
+      label: question.label?.trim() || "Untitled question",
+      required: Boolean(question.required),
+      fields: [
+        {
+          name:
+            question.label
+              ?.trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "_")
+              .replace(/^_+|_+$/g, "") || "demographic_question",
+          type: question.type?.trim() || "input_text",
+          values: mapFieldOptions(
+            (question.answer_options ?? []).map((option) => ({
+              value: option.label?.trim() || String(option.id ?? ""),
+              label: option.label?.trim() || String(option.id ?? ""),
+            })),
+          ),
+        },
+      ],
+    }))
+    .filter((question) => question.fields.length > 0);
+}
+
 function mapJobSummary(job: GreenhouseJobResponse): GreenhouseJobSummary {
   return {
     id: job.id,
@@ -186,6 +242,7 @@ function mapJobDetail(job: GreenhouseJobResponse): GreenhouseJobDetail {
       .filter((item) => item.id !== 0 || item.value.length > 0),
     questions: mapQuestions(job.questions),
     locationQuestions: mapQuestions(job.location_questions),
+    demographicQuestions: mapDemographicQuestions(job.demographic_questions),
   };
 }
 
@@ -503,12 +560,54 @@ function splitFullName(profile: ProfileRow | null, email: string) {
   };
 }
 
+function normalizePhoneParts(phoneNumber: string | undefined, phoneCountryCode: string | undefined) {
+  const trimmedPhoneNumber = phoneNumber?.trim() ?? "";
+  const storedCallingCode = phoneCountryCode?.trim() ?? "";
+  const validStoredCallingCode = /^\+\d{1,3}$/.test(storedCallingCode) ? storedCallingCode : "";
+
+  if (!trimmedPhoneNumber) {
+    return {
+      phoneCountryCode: validStoredCallingCode,
+      phoneNumber: "",
+    };
+  }
+
+  if (validStoredCallingCode) {
+    const withoutStoredCode = trimmedPhoneNumber.startsWith(validStoredCallingCode)
+      ? trimmedPhoneNumber.slice(validStoredCallingCode.length).trim()
+      : trimmedPhoneNumber;
+
+    return {
+      phoneCountryCode: validStoredCallingCode,
+      phoneNumber: withoutStoredCode,
+    };
+  }
+
+  const detectedCallingCode = trimmedPhoneNumber.match(/^\+\d{1,3}/)?.[0] ?? "";
+
+  if (detectedCallingCode) {
+    return {
+      phoneCountryCode: detectedCallingCode,
+      phoneNumber: trimmedPhoneNumber.slice(detectedCallingCode.length).trim(),
+    };
+  }
+
+  return {
+    phoneCountryCode: "",
+    phoneNumber: trimmedPhoneNumber,
+  };
+}
+
 function buildPhone(profile: ProfileRow | null) {
   const applicationProfile = profile?.application_profile ?? {};
-  const phoneNumber = applicationProfile.phoneNumber?.trim() || "";
-  const countryCode = applicationProfile.phoneCountryCode?.trim() || "";
+  const normalizedPhone = normalizePhoneParts(
+    applicationProfile.phoneNumber,
+    applicationProfile.phoneCountryCode,
+  );
 
-  return normalizeWhitespace(`${countryCode} ${phoneNumber}`.trim());
+  return normalizeWhitespace(
+    [normalizedPhone.phoneCountryCode, normalizedPhone.phoneNumber].filter(Boolean).join(" "),
+  );
 }
 
 function buildProfileHighlights(profile: ProfileRow | null) {
@@ -579,6 +678,44 @@ function buildGraduationLabel(profile: ProfileRow | null) {
 
 function buildResumeReference(resume: ResumeRow | null) {
   return resume ? `${resume.file_name} (${resume.storage_path})` : null;
+}
+
+function buildSupportingDocumentReference(document: SupportingDocumentEntry | null) {
+  return document ? `${document.fileName} (${document.storagePath})` : null;
+}
+
+function sortDocumentsByCreatedAt(a: SupportingDocumentEntry, b: SupportingDocumentEntry) {
+  return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+}
+
+function getProfileResumeDocument(profile: ProfileRow | null, resume: ResumeRow | null) {
+  const documents = [...(profile?.application_profile?.documentEntries ?? [])]
+    .filter((entry) => entry.documentType === "Resume")
+    .sort(sortDocumentsByCreatedAt);
+
+  if (documents.length === 0) {
+    return null;
+  }
+
+  if (!resume) {
+    return documents[0] ?? null;
+  }
+
+  return (
+    documents.find((entry) => entry.resumeId === resume.id) ??
+    documents.find((entry) => entry.storagePath === resume.storage_path) ??
+    documents.find((entry) => entry.fileName === resume.file_name) ??
+    documents[0] ??
+    null
+  );
+}
+
+function getProfileCoverLetterDocument(profile: ProfileRow | null) {
+  return (
+    [...(profile?.application_profile?.documentEntries ?? [])]
+      .filter((entry) => entry.documentType === "Cover letter")
+      .sort(sortDocumentsByCreatedAt)[0] ?? null
+  );
 }
 
 function normalizeFieldKey(question: GreenhouseJobQuestion, field: GreenhouseJobField) {
@@ -767,12 +904,77 @@ function inferDraftFieldGroup(question: GreenhouseJobQuestion, field: Greenhouse
   return "custom";
 }
 
+function getDocumentFieldKey(question: GreenhouseJobQuestion, field: GreenhouseJobField) {
+  const normalizedKey = normalizeFieldKey(question, field);
+
+  if (normalizedKey.includes("resume") || normalizedKey.includes("cv")) {
+    return "resume";
+  }
+
+  if (normalizedKey.includes("cover_letter") || normalizedKey.includes("cover letter")) {
+    return "cover_letter";
+  }
+
+  return null;
+}
+
+function getApplicationFieldLookupKey(question: GreenhouseJobQuestion, field: GreenhouseJobField) {
+  const normalizedFieldName = normalizeFilterText(field.name);
+  const normalizedQuestionLabel = normalizeFilterText(question.label);
+  return normalizedFieldName
+    ? `${normalizedFieldName}::${normalizedQuestionLabel}`
+    : normalizedQuestionLabel || "application-field";
+}
+
 function isSensitiveQuestion(question: GreenhouseJobQuestion, field: GreenhouseJobField) {
   const normalizedText = normalizeFieldKey(question, field);
 
   return /(gender|race|ethnicity|veteran|disability|sexual orientation|self[- ]?identify|pronouns|demographic)/i.test(
     normalizedText,
   );
+}
+
+function isVoluntarySelfIdentificationQuestion(question: GreenhouseJobQuestion, field: GreenhouseJobField) {
+  return /(gender identity|race|ethnicity|veteran|disability|sexual orientation|transgender|self[- ]?identify|demographic)/i.test(
+    normalizeFieldKey(question, field),
+  );
+}
+
+function matchSensitiveOptionValue(options: GreenhouseJobFieldOption[], candidate: string) {
+  const normalizedCandidate = normalizeFilterText(candidate);
+  if (!normalizedCandidate) {
+    return null;
+  }
+
+  const matchedOption =
+    options.find((option) => normalizeFilterText(option.value) === normalizedCandidate) ??
+    options.find((option) => normalizeFilterText(option.label) === normalizedCandidate);
+
+  return matchedOption?.label || matchedOption?.value || null;
+}
+
+function getVoluntarySelfIdentificationPrefill(
+  question: GreenhouseJobQuestion,
+  field: GreenhouseJobField,
+  applicationProfile: ProfileRow["application_profile"],
+  options: GreenhouseJobFieldOption[],
+) {
+  const normalizedKey = normalizeFieldKey(question, field);
+
+  const candidateValue =
+    (/(disability)/i.test(normalizedKey) ? applicationProfile?.disabilityStatus : null) ||
+    (/(veteran)/i.test(normalizedKey) ? applicationProfile?.veteranStatus : null) ||
+    (/(ethnicity|race)/i.test(normalizedKey) ? applicationProfile?.ethnicityRace : null) ||
+    (/(gender identity|how would you describe your gender)/i.test(normalizedKey) ? applicationProfile?.gender : null) ||
+    "";
+
+  const matchedValue = candidateValue ? matchSensitiveOptionValue(options, candidateValue) : null;
+
+  return {
+    prefilledValue: matchedValue || null,
+    answerSource: matchedValue ? ("exact_profile_match" as const) : ("blank" as const),
+    confidence: matchedValue ? ("high" as const) : ("low" as const),
+  };
 }
 
 function matchOptionValue(options: GreenhouseJobFieldOption[], candidate: string) {
@@ -790,6 +992,64 @@ function matchOptionValue(options: GreenhouseJobFieldOption[], candidate: string
   return matchedOption?.label || matchedOption?.value || null;
 }
 
+function normalizeBooleanOptionCandidate(value: string | null | undefined) {
+  const normalizedValue = normalizeFilterText(value);
+
+  if (!normalizedValue) {
+    return null;
+  }
+
+  if (["yes", "true", "y"].includes(normalizedValue) || normalizedValue.startsWith("yes ")) {
+    return "Yes";
+  }
+
+  if (["no", "false", "n"].includes(normalizedValue) || normalizedValue.startsWith("no ")) {
+    return "No";
+  }
+
+  return null;
+}
+
+function isRelocationStyleBooleanQuestion(normalizedKey: string) {
+  return (
+    /(relocat|move|based in|based out of|commut|come into|in office|in-office|on-site|onsite|hybrid)/i.test(
+      normalizedKey,
+    ) &&
+    /(yes|no|true|false|willing|office|based|relocat|move)/i.test(normalizedKey)
+  );
+}
+
+function isDirectBooleanProfileField(normalizedKey: string) {
+  return /(authorization|authorized|work_auth|sponsorship|visa|relocate|travel)/i.test(normalizedKey);
+}
+
+function getBooleanQuestionPrefill(
+  normalizedKey: string,
+  options: GreenhouseJobFieldOption[],
+  applicationProfile: ProfileRow["application_profile"],
+) {
+  if (!isRelocationStyleBooleanQuestion(normalizedKey)) {
+    return null;
+  }
+
+  const relocateCandidate = normalizeBooleanOptionCandidate(applicationProfile?.willingToRelocate);
+  const matchedRelocateOption = relocateCandidate ? matchOptionValue(options, relocateCandidate) : null;
+
+  if (matchedRelocateOption) {
+    return {
+      prefilledValue: matchedRelocateOption,
+      answerSource: "similar_profile_match" as const,
+      confidence: "medium" as const,
+    };
+  }
+
+  return {
+    prefilledValue: null,
+    answerSource: "blank" as const,
+    confidence: "low" as const,
+  };
+}
+
 function buildMotivationDraft(context: GreenhouseDraftContext) {
   const profileHighlights = buildProfileHighlights(context.profile);
   const department = context.job.departmentNames[0] ?? "the team";
@@ -805,39 +1065,102 @@ function buildMotivationDraft(context: GreenhouseDraftContext) {
   );
 }
 
-function resolveGeneratedAnswerSource(
-  preferredSource: DraftApplyAnswerSource | null,
-): DraftApplyAnswerSource {
-  return preferredSource ?? "ai";
+function shouldReviewPrefilledAnswer(source: DraftApplyAnswerSource) {
+  return ["similar_profile_match", "ai_generated"].includes(source);
+}
+
+function shouldForceReviewForField(question: GreenhouseJobQuestion, field: GreenhouseJobField, source: DraftApplyAnswerSource) {
+  return (
+    (inferDraftFieldType(question, field) === "boolean" && source !== "exact_profile_match") ||
+    isVoluntarySelfIdentificationQuestion(question, field)
+  );
+}
+
+function shouldUseAiGeneratedAnswer(question: GreenhouseJobQuestion, field: GreenhouseJobField) {
+  const fieldType = inferDraftFieldType(question, field);
+  const fieldGroup = inferDraftFieldGroup(question, field);
+  const normalizedKey = normalizeFieldKey(question, field);
+
+  if (fieldType === "textarea" || fieldGroup === "custom") {
+    return true;
+  }
+
+  return /(why|interest|fit|motivation|describe|tell us|explain)/i.test(normalizedKey);
+}
+
+async function buildAiGeneratedAnswers(context: GreenhouseDraftContext) {
+  if (!context.profile && !context.resume && !context.preferences && !context.email.trim()) {
+    return {};
+  }
+
+  const questions = [...context.job.locationQuestions, ...context.job.questions, ...context.job.demographicQuestions]
+    .flatMap((question) =>
+      question.fields.map((field) => ({
+        id: getApplicationFieldLookupKey(question, field),
+        label: question.label,
+        fieldNames: question.fields.map((item) => item.name).filter(Boolean),
+        required: question.required,
+        shouldGenerate: shouldUseAiGeneratedAnswer(question, field) && !isSensitiveQuestion(question, field),
+      })),
+    )
+    .filter((item) => item.shouldGenerate)
+    .map(({ shouldGenerate: _shouldGenerate, ...item }) => item);
+
+  if (questions.length === 0) {
+    return {};
+  }
+
+  try {
+    return await generateApplicationQuestionAnswers({
+      job: context.job,
+      detail: context.job,
+      profile: context.profile,
+      preferences: context.preferences ?? null,
+      resume: context.resume,
+      email: context.email || null,
+      questions,
+    });
+  } catch (error) {
+    console.error("[greenhouse] AI question answer generation failed.", error);
+    return {};
+  }
 }
 
 function getPrefilledFieldValue(
   question: GreenhouseJobQuestion,
   field: GreenhouseJobField,
   context: GreenhouseDraftContext,
-  coverLetterDraft: string,
+  aiGeneratedAnswers: Record<string, string>,
 ): {
   prefilledValue: string | null;
   answerSource: DraftApplyAnswerSource;
   confidence: DraftApplyConfidence;
 } {
+  const applicationProfile = context.profile?.application_profile ?? {};
+
+  if (isVoluntarySelfIdentificationQuestion(question, field)) {
+    return getVoluntarySelfIdentificationPrefill(question, field, applicationProfile, field.values);
+  }
+
   if (isSensitiveQuestion(question, field)) {
     return {
       prefilledValue: null,
-      answerSource: "unfilled",
+      answerSource: "blank",
       confidence: "low",
     };
   }
-
-  const applicationProfile = context.profile?.application_profile ?? {};
   const normalizedKey = normalizeFieldKey(question, field);
   const fieldGroup = inferDraftFieldGroup(question, field);
   const fieldType = inferDraftFieldType(question, field);
   const fullName = buildFullName(context.profile, context.email);
   const location = buildLocation(context.profile, context.preferences);
   const graduation = buildGraduationLabel(context.profile);
-  const resumeReference = buildResumeReference(context.resume);
+  const resumeReference =
+    buildSupportingDocumentReference(getProfileResumeDocument(context.profile, context.resume)) ||
+    buildResumeReference(context.resume);
+  const coverLetterReference = buildSupportingDocumentReference(getProfileCoverLetterDocument(context.profile));
   const options = field.values;
+  const fieldLookupKey = getApplicationFieldLookupKey(question, field);
 
   const directStringValue = (
     value: string | null | undefined,
@@ -845,36 +1168,50 @@ function getPrefilledFieldValue(
     confidence: DraftApplyConfidence,
   ) => ({
     prefilledValue: value?.trim() || null,
-    answerSource: value?.trim() ? source : "unfilled",
+    answerSource: value?.trim() ? source : "blank",
     confidence: value?.trim() ? confidence : "low",
   });
 
   if (normalizedKey.includes("first_name") || normalizedKey.includes("first name")) {
-    return directStringValue(splitFullName(context.profile, context.email).firstName, "profile", "high");
+    return directStringValue(splitFullName(context.profile, context.email).firstName, "exact_profile_match", "high");
   }
 
   if (normalizedKey.includes("last_name") || normalizedKey.includes("last name")) {
-    return directStringValue(splitFullName(context.profile, context.email).lastName, "profile", "high");
+    return directStringValue(splitFullName(context.profile, context.email).lastName, "exact_profile_match", "high");
   }
 
   if (normalizedKey.includes("full_name") || normalizedKey.includes("full name")) {
-    return directStringValue(fullName, "profile", "high");
+    return directStringValue(fullName, "exact_profile_match", "high");
   }
 
   if (normalizedKey.includes("email")) {
-    return directStringValue(context.email, "profile", "high");
+    return directStringValue(context.email, "exact_profile_match", "high");
   }
 
   if (normalizedKey.includes("phone")) {
-    return directStringValue(buildPhone(context.profile), "profile", "high");
+    return directStringValue(buildPhone(context.profile), "exact_profile_match", "high");
   }
 
   if (normalizedKey.includes("linkedin")) {
-    return directStringValue(applicationProfile.linkedinUrl, "profile", "high");
+    return directStringValue(applicationProfile.linkedinUrl, "exact_profile_match", "high");
   }
 
   if (normalizedKey.includes("github")) {
-    return directStringValue(applicationProfile.githubUrl, "profile", "high");
+    return directStringValue(applicationProfile.githubUrl, "exact_profile_match", "high");
+  }
+
+  if (fieldType === "boolean" && !isDirectBooleanProfileField(normalizedKey)) {
+    const booleanQuestionPrefill = getBooleanQuestionPrefill(normalizedKey, options, applicationProfile);
+
+    if (booleanQuestionPrefill) {
+      return booleanQuestionPrefill;
+    }
+
+      return {
+        prefilledValue: null,
+        answerSource: "blank",
+        confidence: "low",
+      };
   }
 
   if (
@@ -882,74 +1219,87 @@ function getPrefilledFieldValue(
     normalizedKey.includes("website") ||
     normalizedKey.includes("personal_site")
   ) {
+    const portfolioValue = applicationProfile.portfolioUrl || applicationProfile.githubUrl;
     return directStringValue(
-      applicationProfile.portfolioUrl || applicationProfile.githubUrl,
-      "profile",
-      "medium",
+      portfolioValue,
+      applicationProfile.portfolioUrl ? "exact_profile_match" : "similar_profile_match",
+      applicationProfile.portfolioUrl ? "high" : "medium",
     );
   }
 
   if (fieldGroup === "basic" && (normalizedKey.includes("address_line1") || normalizedKey.includes("address 1"))) {
-    return directStringValue(applicationProfile.addressLine1, "profile", "high");
+    return directStringValue(applicationProfile.addressLine1, "exact_profile_match", "high");
   }
 
   if (fieldGroup === "basic" && (normalizedKey.includes("address_line2") || normalizedKey.includes("address 2"))) {
-    return directStringValue(applicationProfile.addressLine2, "profile", "high");
+    return directStringValue(applicationProfile.addressLine2, "exact_profile_match", "high");
   }
 
   if (fieldGroup === "basic" && (normalizedKey.includes("postal") || normalizedKey.includes("zip"))) {
-    return directStringValue(applicationProfile.postalCode, "profile", "high");
+    return directStringValue(applicationProfile.postalCode, "exact_profile_match", "high");
   }
 
   if (fieldGroup === "basic" && normalizedKey.includes("city")) {
-    return directStringValue(applicationProfile.city || applicationProfile.preferredCity, "profile", "high");
+    return directStringValue(
+      applicationProfile.city || applicationProfile.preferredCity,
+      applicationProfile.city ? "exact_profile_match" : "similar_profile_match",
+      applicationProfile.city ? "high" : "medium",
+    );
   }
 
   if (fieldGroup === "basic" && normalizedKey.includes("state")) {
-    return directStringValue(applicationProfile.state || applicationProfile.preferredState, "profile", "high");
+    return directStringValue(
+      applicationProfile.state || applicationProfile.preferredState,
+      applicationProfile.state ? "exact_profile_match" : "similar_profile_match",
+      applicationProfile.state ? "high" : "medium",
+    );
   }
 
   if (fieldGroup === "basic" && normalizedKey.includes("country")) {
-    return directStringValue(applicationProfile.countryRegion, "profile", "high");
+    return directStringValue(applicationProfile.countryRegion, "exact_profile_match", "high");
   }
 
   if (fieldGroup === "basic" && normalizedKey.includes("location")) {
-    return directStringValue(location, location ? "preferences" : "unfilled", location ? "medium" : "low");
+    return directStringValue(
+      location,
+      applicationProfile.currentLocation ? "exact_profile_match" : "similar_profile_match",
+      applicationProfile.currentLocation ? "high" : "medium",
+    );
   }
 
   if (
     fieldGroup === "education" &&
     (normalizedKey.includes("school") || normalizedKey.includes("university") || normalizedKey.includes("college"))
   ) {
-    return directStringValue(applicationProfile.school, "profile", "high");
+    return directStringValue(applicationProfile.school, "exact_profile_match", "high");
   }
 
   if (fieldGroup === "education" && normalizedKey.includes("degree")) {
-    return directStringValue(applicationProfile.degreeLevel, "profile", "high");
+    return directStringValue(applicationProfile.degreeLevel, "exact_profile_match", "high");
   }
 
   if (fieldGroup === "education" && normalizedKey.includes("major")) {
-    return directStringValue(context.profile?.major, "profile", "high");
+    return directStringValue(context.profile?.major, "exact_profile_match", "high");
   }
 
   if (fieldGroup === "education" && normalizedKey.includes("minor")) {
-    return directStringValue(applicationProfile.minor, "profile", "high");
+    return directStringValue(applicationProfile.minor, "exact_profile_match", "high");
   }
 
   if (fieldGroup === "education" && normalizedKey.includes("gpa")) {
-    return directStringValue(applicationProfile.gpa, "profile", "high");
+    return directStringValue(applicationProfile.gpa, "exact_profile_match", "high");
   }
 
   if (fieldGroup === "education" && (normalizedKey.includes("graduation") || normalizedKey.includes("graduate"))) {
-    return directStringValue(graduation, "profile", "high");
+    return directStringValue(graduation, "exact_profile_match", "high");
   }
 
   if (normalizedKey.includes("resume")) {
-    return directStringValue(resumeReference, "resume", "high");
+    return directStringValue(resumeReference, "exact_profile_match", "high");
   }
 
   if (normalizedKey.includes("cover_letter") || normalizedKey.includes("cover letter")) {
-    return directStringValue(coverLetterDraft, "ai", "medium");
+    return directStringValue(coverLetterReference, "exact_profile_match", "high");
   }
 
   if (
@@ -964,71 +1314,110 @@ function getPrefilledFieldValue(
       context.profile?.visa_sponsorship_preference ||
       "";
     const optionValue = matchOptionValue(options, rawValue);
-    return directStringValue(optionValue || rawValue, "profile", rawValue ? "high" : "low");
+    return directStringValue(optionValue || rawValue, "similar_profile_match", rawValue ? "medium" : "low");
   }
 
   if (fieldGroup === "eligibility" && (normalizedKey.includes("sponsorship") || normalizedKey.includes("visa"))) {
     const rawValue = applicationProfile.requiresSponsorship || context.profile?.visa_sponsorship_preference || "";
     const optionValue = matchOptionValue(options, rawValue);
-    return directStringValue(optionValue || rawValue, "profile", rawValue ? "high" : "low");
+    return directStringValue(optionValue || rawValue, "similar_profile_match", rawValue ? "medium" : "low");
   }
 
   if (fieldGroup === "eligibility" && normalizedKey.includes("relocate")) {
     const rawValue = applicationProfile.willingToRelocate || "";
     const optionValue = matchOptionValue(options, rawValue);
-    return directStringValue(optionValue || rawValue, "profile", rawValue ? "medium" : "low");
+    return directStringValue(optionValue || rawValue, "similar_profile_match", rawValue ? "medium" : "low");
   }
 
   if (fieldGroup === "eligibility" && normalizedKey.includes("travel")) {
     const rawValue = applicationProfile.willingToTravel || "";
     const optionValue = matchOptionValue(options, rawValue);
-    return directStringValue(optionValue || rawValue, "profile", rawValue ? "medium" : "low");
+    return directStringValue(optionValue || rawValue, "similar_profile_match", rawValue ? "medium" : "low");
   }
 
   if (normalizedKey.includes("start")) {
-    return directStringValue(applicationProfile.earliestStartDate, "profile", "medium");
+    return directStringValue(applicationProfile.earliestStartDate, "similar_profile_match", "medium");
   }
 
   if (normalizedKey.includes("compensation") || normalizedKey.includes("salary") || normalizedKey.includes("pay")) {
     const compensation = [applicationProfile.targetCompensationStart, applicationProfile.targetCompensationTop]
       .filter(Boolean)
       .join(" - ");
-    return directStringValue(compensation, "profile", compensation ? "medium" : "low");
+    return directStringValue(compensation, "similar_profile_match", compensation ? "medium" : "low");
   }
 
-  if (normalizedKey.includes("why") || normalizedKey.includes("interest") || normalizedKey.includes("fit")) {
-    return {
-      prefilledValue: buildMotivationDraft(context) || null,
-      answerSource: resolveGeneratedAnswerSource("ai"),
-      confidence: "medium",
-    };
-  }
+  if (shouldUseAiGeneratedAnswer(question, field)) {
+    const aiAnswer = aiGeneratedAnswers[fieldLookupKey]?.trim();
 
-  if (fieldType === "textarea" || fieldGroup === "custom") {
-    const answer = buildGenericAnswer(question, context).trim();
     return {
-      prefilledValue: answer || null,
-      answerSource: answer ? resolveGeneratedAnswerSource("ai") : "unfilled",
-      confidence: answer ? "low" : "low",
+      prefilledValue: aiAnswer || null,
+      answerSource: aiAnswer ? "ai_generated" : "blank",
+      confidence: aiAnswer ? "medium" : "low",
     };
   }
 
   return {
     prefilledValue: null,
-    answerSource: "unfilled",
+    answerSource: "blank",
     confidence: "low",
   };
 }
 
-function buildDraftFields(
+async function buildDraftFields(
   context: GreenhouseDraftContext,
-  coverLetterDraft: string,
-): DraftApplyField[] {
-  const allQuestions = [...context.job.locationQuestions, ...context.job.questions];
+): Promise<DraftApplyField[]> {
+  const aiGeneratedAnswers = await buildAiGeneratedAnswers(context);
+  const allQuestions = [...context.job.locationQuestions, ...context.job.questions, ...context.job.demographicQuestions];
   const seenIds = new Map<string, number>();
+  const allFieldEntries = allQuestions.flatMap((question) =>
+    question.fields.map((field) => ({
+      question,
+      field,
+      documentKey: getDocumentFieldKey(question, field),
+    })),
+  );
+  const preferredDocumentFields = new Map<
+    string,
+    {
+      question: GreenhouseJobQuestion;
+      field: GreenhouseJobField;
+    }
+  >();
 
-  return allQuestions.flatMap((question) =>
-    question.fields.map((field) => {
+  for (const entry of allFieldEntries) {
+    if (!entry.documentKey) {
+      continue;
+    }
+
+    const currentType = inferDraftFieldType(entry.question, entry.field);
+    const existing = preferredDocumentFields.get(entry.documentKey);
+
+    if (!existing) {
+      preferredDocumentFields.set(entry.documentKey, {
+        question: entry.question,
+        field: entry.field,
+      });
+      continue;
+    }
+
+    const existingType = inferDraftFieldType(existing.question, existing.field);
+    if (currentType === "file" && existingType !== "file") {
+      preferredDocumentFields.set(entry.documentKey, {
+        question: entry.question,
+        field: entry.field,
+      });
+    }
+  }
+
+  return allFieldEntries.flatMap(({ question, field, documentKey }) => {
+    if (documentKey) {
+      const preferredField = preferredDocumentFields.get(documentKey);
+
+      if (!preferredField || preferredField.question !== question || preferredField.field !== field) {
+        return [];
+      }
+    }
+
       const baseId =
         field.name.trim() ||
         question.label
@@ -1040,7 +1429,7 @@ function buildDraftFields(
       const nextIndex = (seenIds.get(baseId) ?? 0) + 1;
       seenIds.set(baseId, nextIndex);
       const id = nextIndex === 1 ? baseId : `${baseId}-${nextIndex}`;
-      const prefill = getPrefilledFieldValue(question, field, context, coverLetterDraft);
+      const prefill = getPrefilledFieldValue(question, field, context, aiGeneratedAnswers);
 
       return {
         id,
@@ -1053,10 +1442,11 @@ function buildDraftFields(
         prefilledValue: prefill.prefilledValue,
         answerSource: prefill.answerSource,
         confidence: prefill.confidence,
-        needsReview: question.required || prefill.answerSource === "ai" || prefill.confidence !== "high",
+        needsReview:
+          shouldReviewPrefilledAnswer(prefill.answerSource) ||
+          shouldForceReviewForField(question, field, prefill.answerSource),
       };
-    }),
-  );
+  });
 }
 
 function buildDraftSummary(fields: DraftApplyField[]): DraftApplySummary {
@@ -1151,7 +1541,7 @@ function buildGenericAnswer(question: GreenhouseJobQuestion, context: Greenhouse
 }
 
 function buildAnswersDraft(context: GreenhouseDraftContext): GreenhouseDraftAnswer[] {
-  const allQuestions = [...context.job.locationQuestions, ...context.job.questions];
+  const allQuestions = [...context.job.locationQuestions, ...context.job.questions, ...context.job.demographicQuestions];
 
   return allQuestions
     .map((question) => {
@@ -1239,6 +1629,7 @@ export async function fetchGreenhouseJobDetail(
       fetchGreenhouseJson<GreenhouseBoardResponse>("", resolvedBoardToken),
       fetchGreenhouseJson<GreenhouseJobResponse>(`/jobs/${jobId}`, resolvedBoardToken, {
         questions: "true",
+        demographic_questions: "true",
       }),
     ]);
 
@@ -1258,29 +1649,17 @@ export async function fetchGreenhouseJobDetail(
   }
 }
 
-export function generateGreenhouseApplicationDraft(
+export async function generateGreenhouseApplicationDraft(
   context: GreenhouseDraftContext,
-): GreenhouseApplicationDraft {
+): Promise<GreenhouseApplicationDraft> {
   const { firstName, lastName } = splitFullName(context.profile, context.email);
   const phone = buildPhone(context.profile);
-  const profileHighlights = buildProfileHighlights(context.profile);
-  const boardName = context.boardName || "the hiring team";
-  const department = context.job.departmentNames[0] ?? "the team";
-  const descriptionSummary = stripHtml(context.job.content).slice(0, 280);
-  const resumeReference = buildResumeReference(context.resume);
-  const coverLetterDraft = [
-    `Dear ${boardName} team,`,
-    `I am excited to apply for the ${context.job.title} role.`,
-    profileHighlights ||
-      `My background aligns with ${department}, and I am eager to contribute to the team.`,
-    descriptionSummary
-      ? `I am especially interested in the role's focus on ${descriptionSummary}.`
-      : `I would welcome the chance to contribute to ${department}.`,
-    "Thank you for your consideration.",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-  const fields = buildDraftFields(context, coverLetterDraft);
+  const resumeDocument = getProfileResumeDocument(context.profile, context.resume);
+  const coverLetterDocument = getProfileCoverLetterDocument(context.profile);
+  const resumeReference =
+    buildSupportingDocumentReference(resumeDocument) || buildResumeReference(context.resume);
+  const coverLetterReference = buildSupportingDocumentReference(coverLetterDocument);
+  const fields = await buildDraftFields(context);
   const summary = buildDraftSummary(fields);
 
   return {
@@ -1290,18 +1669,19 @@ export function generateGreenhouseApplicationDraft(
     email: context.email,
     phone,
     resumeReference,
-    coverLetterDraft,
+    coverLetterDraft: "",
     answersDraft: buildAnswersDraft(context),
     fields,
     documents: {
       resume: {
         available: Boolean(resumeReference),
-        fileName: context.resume?.file_name ?? null,
+        fileName: resumeDocument?.fileName ?? context.resume?.file_name ?? null,
         reference: resumeReference,
       },
       coverLetter: {
-        available: coverLetterDraft.trim().length > 0,
-        content: coverLetterDraft,
+        available: Boolean(coverLetterReference),
+        fileName: coverLetterDocument?.fileName ?? null,
+        reference: coverLetterReference,
       },
     },
     summary,

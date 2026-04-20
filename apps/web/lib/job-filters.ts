@@ -10,6 +10,8 @@ import type {
   JobPostRow,
   JobMajorSlug,
   JobsFilterDefaults,
+  JobsFilterDiagnostics,
+  JobsFilterStage,
   JobsFilters,
   JobsJobTypeFilter,
   JobsFilterStateValue,
@@ -525,6 +527,68 @@ export function rankGreenhouseJobs(jobs: GreenhouseJobSummary[], filters: JobsFi
     description: job.content ? stripHtml(job.content) : null,
     metadataText: [...job.officeNames],
   }));
+}
+
+export function analyzeGreenhouseJobsFilters(
+  jobs: GreenhouseJobSummary[],
+  filters: JobsFilters,
+): JobsFilterDiagnostics {
+  const selectedMajorSlugs = filters.majors;
+  const relatedMajorSlugs = Array.from(
+    new Set(selectedMajorSlugs.flatMap((selectedMajorSlug) => getRelatedMajorSlugsForSelection(selectedMajorSlug))),
+  );
+  const normalizedJobs = jobs.map((job) => ({
+    title: job.title,
+    department: job.departmentNames.join(", "),
+    location: job.location,
+    description: job.content ? stripHtml(job.content) : null,
+    metadataText: [...job.officeNames],
+  }));
+
+  const afterMajor = normalizedJobs.filter((job) => {
+    if (relatedMajorSlugs.length === 0) {
+      return true;
+    }
+
+    const classification = classifyJobMajor({
+      title: job.title,
+      department: job.department,
+      location: job.location,
+      description: job.description,
+    });
+
+    return relatedMajorSlugs.some(
+      (relatedMajorSlug) =>
+        classification.primaryMajor === relatedMajorSlug || classification.matchedMajors.includes(relatedMajorSlug),
+    );
+  });
+  const afterState = afterMajor.filter((job) => matchState(job, filters.state));
+  const afterWorkMode = afterState.filter((job) =>
+    filters.workMode === "all" ? true : inferWorkMode(job) === filters.workMode,
+  );
+  const afterJobType = afterWorkMode.filter((job) =>
+    filters.jobType === "all" ? true : inferJobType(job) === filters.jobType,
+  );
+
+  const firstZeroStage: JobsFilterStage | null =
+    afterMajor.length === 0
+      ? "major"
+      : afterState.length === 0
+        ? "state"
+        : afterWorkMode.length === 0
+          ? "workMode"
+          : afterJobType.length === 0
+            ? "jobType"
+            : null;
+
+  return {
+    rawFetchedCount: jobs.length,
+    afterMajorCount: afterMajor.length,
+    afterStateCount: afterState.length,
+    afterWorkModeCount: afterWorkMode.length,
+    afterJobTypeCount: afterJobType.length,
+    firstZeroStage,
+  };
 }
 
 export function rankStoredJobs(jobs: JobPostRow[], filters: JobsFilters) {

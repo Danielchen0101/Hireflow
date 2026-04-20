@@ -51,6 +51,7 @@ export type ExtractedResumeInfo = {
   workStyle?: string;
   earliestStartDate?: string;
   targetCompensationStart?: string;
+  targetCompensationUnit?: string;
   targetCompensationTop?: string;
   availableSeasons?: string[];
   availableHoursPerWeek?: string;
@@ -801,6 +802,22 @@ function extractFullNameFromContactText(value: string) {
     return "";
   }
 
+  const nameLine = trimmed
+    .split("\n")
+    .map((line) => line.trim())
+    .find(
+      (line) =>
+        /^[A-Z][A-Za-z'.-]+(?:\s+[A-Z][A-Za-z'.-]+){1,3}$/.test(line) &&
+        !/resume|curriculum|profile|summary|education|experience|linkedin|github|portfolio|email|phone|mobile/i.test(
+          line,
+        ) &&
+        !/,\s*[A-Z]{2}\b/.test(line),
+    );
+
+  if (nameLine) {
+    return nameLine;
+  }
+
   const prefix = trimmed
     .split(/\b(?:email|mobile|phone|linkedin|github|portfolio)\b|https?:\/\/|www\./i)[0]
     ?.trim() ?? "";
@@ -1457,7 +1474,15 @@ function normalizeCountryRegion(value: string) {
 }
 
 function parseStructuredLocationLine(value: string) {
-  const trimmed = value.trim().replace(/\s{2,}/g, " ");
+  const trimmed = value
+    .split(/\s+\|\s+/)[0]
+    ?.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "")
+    .replace(/https?:\/\/[^\s)<>"']+/gi, "")
+    .replace(/(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}/g, "")
+    .replace(/\b(?:phone|mobile|email|linkedin|github|portfolio)\b[:\s-]*/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[,;|•·\s]+|[,;|•·\s]+$/g, "")
+    .trim();
 
   if (!trimmed || /https?:\/\//i.test(trimmed) || /@/.test(trimmed)) {
     return {

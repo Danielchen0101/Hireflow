@@ -9,6 +9,7 @@ import {
 } from "@/lib/greenhouse";
 import { hasSupabaseClientEnv } from "@/lib/env";
 import {
+  analyzeGreenhouseJobsFilters,
   buildIndeedSearchFromFilters,
   buildJobsFilterDefaults,
   rankGreenhouseJobs,
@@ -105,6 +106,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
 
   const previewFilterDefaults: JobsFilterDefaults = buildJobsFilterDefaults(null, null);
   const previewFilters: JobsFilters = resolveJobsFilters(resolvedSearchParams, previewFilterDefaults);
+  const previewGreenhouseDiagnostics = analyzeGreenhouseJobsFilters(greenhouseJobsResult.jobs, previewFilters);
   const previewRankedGreenhouseJobs: RankedJob<GreenhouseJobSummary>[] = rankGreenhouseJobs(
     greenhouseJobsResult.jobs,
     previewFilters,
@@ -113,7 +115,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   const shouldPreparePreviewDraft =
     greenhouseDetailResult?.status === "ready" && Boolean(previewGreenhouseJobDetail);
   const previewGreenhouseDraft = shouldPreparePreviewDraft && previewGreenhouseJobDetail
-    ? generateGreenhouseApplicationDraft({
+    ? await generateGreenhouseApplicationDraft({
         boardName: greenhouseDetailResult?.boardName ?? greenhouseJobsResult.boardName,
         job: previewGreenhouseJobDetail,
         profile: null,
@@ -182,6 +184,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
               submitResult={previewGreenhouseSubmitResult}
               canGenerateDraft
               draftSupportMessage="Preview mode uses a lightweight draft with no saved profile or resume."
+              filterDiagnostics={previewGreenhouseDiagnostics}
             />
             <IndeedJobsPanel what={previewIndeedSearch.what} where={previewIndeedSearch.where} />
           </div>
@@ -245,6 +248,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   const defaultResume = (resumeResult.data as ResumeRow | null) ?? null;
   const jobsFilterDefaults: JobsFilterDefaults = buildJobsFilterDefaults(profile, preferences);
   const jobsFilters: JobsFilters = resolveJobsFilters(resolvedSearchParams, jobsFilterDefaults);
+  const greenhouseFilterDiagnostics = analyzeGreenhouseJobsFilters(greenhouseJobsResult.jobs, jobsFilters);
   const rankedGreenhouseJobs: RankedJob<GreenhouseJobSummary>[] = rankGreenhouseJobs(
     greenhouseJobsResult.jobs,
     jobsFilters,
@@ -265,7 +269,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   let greenhouseSubmitResult: GreenhouseSubmitResult | null = null;
 
   if (shouldPrepareGreenhouseDraft && greenhouseJobDetail) {
-    greenhouseDraft = generateGreenhouseApplicationDraft({
+    greenhouseDraft = await generateGreenhouseApplicationDraft({
       boardName: greenhouseDetailResult?.boardName ?? greenhouseJobsResult.boardName,
       job: greenhouseJobDetail,
       profile,
@@ -330,6 +334,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
             submitResult={greenhouseSubmitResult}
             canGenerateDraft
             draftSupportMessage="Complete your profile and upload a default resume to improve the generated draft."
+            filterDiagnostics={greenhouseFilterDiagnostics}
           />
           <IndeedJobsPanel what={indeedSearch.what} where={indeedSearch.where} />
           <div className="space-y-4">

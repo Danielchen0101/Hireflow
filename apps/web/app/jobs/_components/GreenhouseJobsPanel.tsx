@@ -6,6 +6,7 @@ import type {
   GreenhouseJobDetail,
   GreenhouseJobsResult,
   GreenhouseJobSummary,
+  JobsFilterDiagnostics,
   GreenhouseSubmitResult,
   RankedJob,
 } from "@/lib/types";
@@ -13,6 +14,7 @@ import {
   GreenhouseAiApplicationDraftPanel,
   GreenhouseAiJobSummaryPanel,
 } from "./GreenhouseAiPanels";
+import { GreenhouseDraftEditor } from "./GreenhouseDraftEditor";
 
 type SearchParamValue = string | string[] | undefined;
 type JobsSearchParams = Record<string, SearchParamValue>;
@@ -29,6 +31,7 @@ type GreenhouseJobsPanelProps = {
   canGenerateDraft: boolean;
   draftSupportMessage?: string;
   jobs: RankedJob<GreenhouseJobSummary>[];
+  filterDiagnostics: JobsFilterDiagnostics;
 };
 
 function decodeHtmlEntities(value: string) {
@@ -180,34 +183,6 @@ function getMissingDraftFields(draft: GreenhouseApplicationDraft) {
   return missingFields;
 }
 
-const draftFieldGroups: Array<{
-  key: DraftApplyField["group"];
-  label: string;
-}> = [
-  { key: "basic", label: "Basic info" },
-  { key: "documents", label: "Documents" },
-  { key: "education", label: "Education" },
-  { key: "experience", label: "Experience" },
-  { key: "eligibility", label: "Work eligibility" },
-  { key: "custom", label: "Custom questions" },
-];
-
-function formatFieldValue(field: DraftApplyField, draft: GreenhouseApplicationDraft) {
-  if (field.prefilledValue?.trim()) {
-    return field.prefilledValue;
-  }
-
-  if (field.group === "documents" && /resume/i.test(field.label) && draft.documents.resume.reference) {
-    return draft.documents.resume.reference;
-  }
-
-  if (field.group === "documents" && /cover letter/i.test(field.label) && draft.documents.coverLetter.content) {
-    return draft.documents.coverLetter.content;
-  }
-
-  return null;
-}
-
 function getJobHighlights(job: GreenhouseJobSummary, detail: GreenhouseJobDetail | null) {
   const descriptionSections = getReadableDescriptionSections(detail?.content ?? job.content);
   const fullText = descriptionSections.join("\n\n");
@@ -299,6 +274,7 @@ export function GreenhouseJobsPanel({
   submitResult,
   canGenerateDraft,
   draftSupportMessage,
+  filterDiagnostics,
 }: GreenhouseJobsPanelProps) {
   const renderAutoApplyButton = (href: string) =>
     canGenerateDraft ? (
@@ -360,8 +336,33 @@ export function GreenhouseJobsPanel({
           </div>
           {jobs.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-line bg-slate-50/80 p-4 text-sm text-slate-600">
-              No Greenhouse jobs match your selected majors and filters. Switch Major to{" "}
-              <span className="font-semibold text-ink">All majors</span> to browse more roles.
+              <p>
+                No Greenhouse jobs match your selected majors and filters. Switch Major to{" "}
+                <span className="font-semibold text-ink">All majors</span> to browse more roles.
+              </p>
+              <div className="mt-3 rounded-2xl border border-line bg-white p-3 text-xs leading-6 text-slate-600">
+                <p>
+                  Filter breakdown: {filterDiagnostics.rawFetchedCount} fetched → {filterDiagnostics.afterMajorCount} after major
+                  → {filterDiagnostics.afterStateCount} after state → {filterDiagnostics.afterWorkModeCount} after work mode →{" "}
+                  {filterDiagnostics.afterJobTypeCount} after job type.
+                </p>
+                {filterDiagnostics.firstZeroStage === "state" ? (
+                  <p className="mt-2">
+                    Your current <span className="font-semibold text-ink">State</span> filter removes every role that matched your
+                    selected major.
+                  </p>
+                ) : null}
+                {filterDiagnostics.firstZeroStage === "workMode" ? (
+                  <p className="mt-2">
+                    Your current <span className="font-semibold text-ink">Work mode</span> filter removes every role left after state matching.
+                  </p>
+                ) : null}
+                {filterDiagnostics.firstZeroStage === "jobType" ? (
+                  <p className="mt-2">
+                    Your current <span className="font-semibold text-ink">Job type</span> filter removes every role left after location matching.
+                  </p>
+                ) : null}
+              </div>
             </div>
           ) : null}
           {jobs.map(({ job, score, classification }) => {
@@ -513,7 +514,9 @@ export function GreenhouseJobsPanel({
                               </p>
                               <p className="mt-1 text-sm leading-6 text-slate-700">
                                 Cover letter:{" "}
-                                {applicationDraft.documents.coverLetter.available ? "Draft ready" : "Not prepared"}
+                                {applicationDraft.documents.coverLetter.available
+                                  ? applicationDraft.documents.coverLetter.fileName || "Available"
+                                  : "Missing"}
                               </p>
                             </div>
                           </div>
@@ -589,11 +592,15 @@ export function GreenhouseJobsPanel({
                       </div>
                     </div>
 
-                    {jobDetail?.questions.length || jobDetail?.locationQuestions.length ? (
+                    {jobDetail?.questions.length || jobDetail?.locationQuestions.length || jobDetail?.demographicQuestions.length ? (
                       <div className="space-y-2">
                         <p className="text-sm font-semibold text-ink">Application questions</p>
                         <div className="flex flex-wrap gap-2 text-xs text-slate-600">
-                          {[...(jobDetail?.locationQuestions ?? []), ...(jobDetail?.questions ?? [])].map(
+                          {[
+                            ...(jobDetail?.locationQuestions ?? []),
+                            ...(jobDetail?.questions ?? []),
+                            ...(jobDetail?.demographicQuestions ?? []),
+                          ].map(
                             (question) => (
                               <span
                                 key={`${job.id}-${question.label}-${question.fields[0]?.name ?? "field"}`}
@@ -659,68 +666,7 @@ export function GreenhouseJobsPanel({
                         </div>
 
                         {applicationDraft.summary.usedRealQuestions ? (
-                          <div className="mt-4 space-y-4">
-                            {draftFieldGroups.map((group) => {
-                              const fields = applicationDraft.fields.filter((field) => field.group === group.key);
-
-                              if (fields.length === 0) {
-                                return null;
-                              }
-
-                              return (
-                                <div key={group.key} className="space-y-3">
-                                  <p className="text-sm font-semibold text-ink">{group.label}</p>
-                                  <div className="space-y-3">
-                                    {fields.map((field) => {
-                                      const value = formatFieldValue(field, applicationDraft);
-
-                                      return (
-                                        <div
-                                          key={`${job.id}-${field.id}`}
-                                          className="rounded-2xl border border-line bg-slate-50 p-3"
-                                        >
-                                          <div className="flex flex-wrap items-center gap-2">
-                                            <p className="text-sm font-semibold text-ink">
-                                              {field.label}
-                                              {field.required ? " *" : ""}
-                                            </p>
-                                            <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                                              {field.type}
-                                            </span>
-                                            <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                                              {field.answerSource === "unfilled"
-                                                ? "Blank"
-                                                : `${field.answerSource} • ${field.confidence}`}
-                                            </span>
-                                            {field.needsReview ? (
-                                              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
-                                                Needs review
-                                              </span>
-                                            ) : null}
-                                          </div>
-                                          {field.rawQuestion && field.rawQuestion !== field.label ? (
-                                            <p className="mt-1 text-xs text-slate-500">{field.rawQuestion}</p>
-                                          ) : null}
-                                          {value ? (
-                                            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">
-                                              {value}
-                                            </p>
-                                          ) : (
-                                            <p className="mt-2 text-sm text-slate-400">Blank</p>
-                                          )}
-                                          {field.options.length > 0 ? (
-                                            <p className="mt-2 text-xs text-slate-500">
-                                              Options: {field.options.map((option) => option.label).join(", ")}
-                                            </p>
-                                          ) : null}
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
+                          <GreenhouseDraftEditor draft={applicationDraft} jobId={job.id} />
                         ) : (
                           <div className="mt-4 space-y-3">
                             <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
@@ -734,15 +680,6 @@ export function GreenhouseJobsPanel({
                             />
                           </div>
                         )}
-
-                        {applicationDraft.documents.coverLetter.available ? (
-                          <div className="mt-4 space-y-2">
-                            <p className="text-sm font-semibold text-ink">Cover letter draft</p>
-                            <pre className="whitespace-pre-wrap rounded-2xl bg-slate-50 p-4 text-sm leading-6 text-slate-700">
-                              {applicationDraft.documents.coverLetter.content}
-                            </pre>
-                          </div>
-                        ) : null}
 
                         <div className="mt-6 space-y-3 border-t border-line pt-4">
                           <Link

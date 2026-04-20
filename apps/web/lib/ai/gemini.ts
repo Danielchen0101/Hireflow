@@ -41,6 +41,17 @@ type GenerateApplicationDraftInput = GeminiContext & {
   existingDraft: GreenhouseApplicationDraft | null;
 };
 
+type GenerateApplicationQuestionAnswersInput = GeminiContext & {
+  job: GreenhouseJobSummary;
+  detail: GreenhouseJobDetail | null;
+  questions: Array<{
+    id: string;
+    label: string;
+    fieldNames: string[];
+    required: boolean;
+  }>;
+};
+
 export type ResumeExtractionResult = {
   extracted: ExtractedResumeInfo;
   fieldSources: Partial<Record<keyof ExtractedResumeInfo, string>>;
@@ -137,6 +148,26 @@ const applicationDraftSchema = {
     "shortAnswers",
     "coverLetter",
   ],
+} as const;
+
+const applicationQuestionAnswersSchema = {
+  type: Type.OBJECT,
+  properties: {
+    answers: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          answer: { type: Type.STRING, nullable: true },
+        },
+        required: ["id", "answer"],
+        propertyOrdering: ["id", "answer"],
+      },
+    },
+  },
+  required: ["answers"],
+  propertyOrdering: ["answers"],
 } as const;
 
 const resumeProfileExtractionSchema = {
@@ -620,7 +651,11 @@ function buildJobSnapshot(job: GreenhouseJobSummary | AiStoredJobDraftInput, det
       value: item.value,
     })),
     description: truncate(stripHtml(detail?.content ?? job.content), 6000),
-    applicationQuestions: [...(detail?.locationQuestions ?? []), ...(detail?.questions ?? [])]
+    applicationQuestions: [
+      ...(detail?.locationQuestions ?? []),
+      ...(detail?.questions ?? []),
+      ...(detail?.demographicQuestions ?? []),
+    ]
       .slice(0, 8)
       .map((question) => ({
         label: question.label,
@@ -770,6 +805,30 @@ function normalizeApplicationDraftPayload(value: unknown): AiApplicationDraft {
     shortAnswers: normalizeShortAnswers(value.shortAnswers),
     coverLetter: readNullableString(value.coverLetter),
   };
+}
+
+function normalizeApplicationQuestionAnswersPayload(value: unknown) {
+  if (!isRecord(value) || !Array.isArray(value.answers)) {
+    throw new Error("Invalid application question answers payload.");
+  }
+
+  return value.answers
+    .map((item) => {
+      if (!isRecord(item)) {
+        return null;
+      }
+
+      const id = readString(item.id);
+      if (!id) {
+        return null;
+      }
+
+      return {
+        id,
+        answer: readNullableString(item.answer),
+      };
+    })
+    .filter((item): item is { id: string; answer: string | null } => Boolean(item));
 }
 
 function normalizeMonthValue(label: string) {
@@ -1569,6 +1628,7 @@ async function generateStructuredJson<T>({
   schema:
     | typeof jobSummarySchema
     | typeof applicationDraftSchema
+    | typeof applicationQuestionAnswersSchema
     | typeof resumeProfileExtractionSchema
     | typeof resumeContactExtractionSchema
     | typeof resumeBasicInfoExtractionSchema
@@ -1716,6 +1776,45 @@ export async function generateApplicationDraft(
     normalize: normalizeApplicationDraftPayload,
     maxOutputTokens: 4000,
   });
+}
+
+export async function generateApplicationQuestionAnswers(
+  input: GenerateApplicationQuestionAnswersInput,
+): Promise<Record<string, string>> {
+  if (input.questions.length === 0) {
+    return {};
+  }
+
+  const prompt = [
+    "Draft concise application answers for specific employer questions.",
+    "Use only the saved applicant context and the job context.",
+    "If a question cannot be answered safely from the provided information, return null for that question.",
+    "Do not invent years of experience, certifications, sponsorship, work authorization, relocation, salary expectations, or unavailable facts.",
+    "Keep each answer short, professional, and application-ready.",
+    "Return JSON only.",
+    "",
+    "Applicant context:",
+    JSON.stringify(buildApplicantSnapshot(input), null, 2),
+    "",
+    "Job context:",
+    JSON.stringify(buildJobSnapshot(input.job, input.detail), null, 2),
+    "",
+    "Questions to answer:",
+    JSON.stringify(input.questions, null, 2),
+  ].join("\n");
+
+  const normalized = await generateStructuredJson({
+    prompt,
+    schema: applicationQuestionAnswersSchema,
+    normalize: normalizeApplicationQuestionAnswersPayload,
+    maxOutputTokens: 2000,
+  });
+
+  return Object.fromEntries(
+    normalized
+      .filter((item) => item.answer?.trim())
+      .map((item) => [item.id, item.answer!.trim()]),
+  );
 }
 
 export async function generateResumeProfileExtraction(

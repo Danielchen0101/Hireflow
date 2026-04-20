@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   allRoleAreaOptions,
@@ -29,6 +29,7 @@ import type {
   ProjectEntry,
   ProfileRow,
   ResumeRow,
+  SavedProfileVersion,
   SupportingDocumentEntry,
   UserPreferencesRow,
 } from "@/lib/types";
@@ -76,6 +77,7 @@ type ProfileFormData = {
   workStyle: string;
   earliestStartDate: string;
   targetCompensationStart: string;
+  targetCompensationUnit: string;
   targetCompensationTop: string;
   availabilityType: string;
   availableSeasons: string[];
@@ -83,6 +85,7 @@ type ProfileFormData = {
   willingToRelocate: string;
   willingToTravel: string;
   noticePeriod: string;
+  noticePeriodCustom: string;
   preferredJobMarkets: string[];
   preferredState: string;
   preferredCity: string;
@@ -119,10 +122,11 @@ type ClearProfileResponse = {
   error?: string;
 };
 
+type ProfileVersionSnapshot = ProfileFormData;
+
 type RequiredFieldName =
   | "legalFirstName"
   | "legalLastName"
-  | "preferredName"
   | "email"
   | "phoneCountryCode"
   | "phoneType"
@@ -140,17 +144,24 @@ type RequiredFieldName =
   | "opportunityType"
   | "workStyle"
   | "targetCompensationStart"
-  | "targetCompensationTop"
+  | "targetCompensationUnit"
   | "preferredState"
   | "preferredCity";
 
-type ValidatedFieldName = RequiredFieldName | "gpa";
+type ValidatedFieldName = RequiredFieldName | "gpa" | "preferredName" | "noticePeriodCustom";
 
 const bucket = resumeBucketName;
 const inputClass =
-  "w-full rounded-2xl border border-line bg-white px-4 py-3 text-sm text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15 disabled:bg-slate-50 disabled:text-slate-500";
+  "w-full rounded-2xl border border-line bg-white px-4 py-3 text-sm text-ink outline-none transition placeholder:text-slate-400 focus:border-accent focus:ring-2 focus:ring-accent/15 disabled:bg-slate-50 disabled:text-slate-500";
 const sectionClass =
   "rounded-[2rem] border border-line/80 bg-white/95 p-5 shadow-[0_12px_36px_rgba(15,23,42,0.06)] sm:p-6";
+const entryCardClass = "rounded-3xl border border-line bg-slate-50/70 p-5";
+const emptyStateClass = "rounded-3xl border border-dashed border-line bg-slate-50/80 p-5 text-sm leading-6 text-slate-600";
+const secondaryButtonClass =
+  "rounded-2xl border border-line bg-white px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-accent/40 hover:bg-slate-50";
+const dangerGhostButtonClass =
+  "rounded-2xl border border-red-200 bg-white px-4 py-2.5 text-sm font-semibold text-red-600 transition hover:bg-red-50";
+const subtleTagClass = "rounded-full bg-white px-3 py-1 text-xs font-semibold text-slate-600";
 const currentYear = new Date().getFullYear();
 const yearOptions = Array.from({ length: 65 }, (_, index) => String(currentYear + 6 - index));
 const dayOptions = Array.from({ length: 31 }, (_, index) => String(index + 1).padStart(2, "0"));
@@ -183,10 +194,10 @@ const veteranStatusOptions = [
   "Prefer not to say",
 ];
 const disabilityStatusOptions = ["Yes", "No", "Prefer not to say"];
+const compensationUnitOptions = ["Per hour", "Per week", "Per month", "Per year"];
 const requiredFieldLabels: Record<RequiredFieldName, string> = {
   legalFirstName: "Legal first name",
   legalLastName: "Legal last name",
-  preferredName: "Preferred name",
   email: "Email",
   phoneCountryCode: "Calling code",
   phoneType: "Phone type",
@@ -203,15 +214,14 @@ const requiredFieldLabels: Record<RequiredFieldName, string> = {
   earliestStartDate: "Earliest start date",
   opportunityType: "Opportunity type",
   workStyle: "Work style",
-  targetCompensationStart: "Target compensation range start",
-  targetCompensationTop: "Target compensation range top",
+  targetCompensationStart: "Minimum pay expected",
+  targetCompensationUnit: "Minimum pay unit",
   preferredState: "Preferred state",
   preferredCity: "Preferred city",
 };
 const requiredFieldSections: Record<RequiredFieldName, string> = {
   legalFirstName: "Basic information",
   legalLastName: "Basic information",
-  preferredName: "Basic information",
   email: "Basic information",
   phoneCountryCode: "Basic information",
   phoneType: "Basic information",
@@ -229,9 +239,20 @@ const requiredFieldSections: Record<RequiredFieldName, string> = {
   opportunityType: "Work eligibility and preferences",
   workStyle: "Work eligibility and preferences",
   targetCompensationStart: "Work eligibility and preferences",
-  targetCompensationTop: "Work eligibility and preferences",
+  targetCompensationUnit: "Work eligibility and preferences",
   preferredState: "Work eligibility and preferences",
   preferredCity: "Work eligibility and preferences",
+};
+const sectionIdByName: Record<string, string> = {
+  "Basic information": "profile-basic-information",
+  Education: "profile-education",
+  "Work history": "profile-work-history",
+  "Skills and job targeting": "profile-skills-targeting",
+  "Work eligibility and preferences": "profile-work-eligibility",
+  "Voluntary Self-Identification": "profile-self-identification",
+  "Voluntary Self-Identification of Disability": "profile-disability-self-identification",
+  "Application automation": "profile-application-automation",
+  Documents: "profile-documents",
 };
 
 function parseList(value: string) {
@@ -256,7 +277,7 @@ function createEmptyProfileFormData(): ProfileFormData {
     state: "",
     county: "",
     postalCode: "",
-    countryRegion: "",
+    countryRegion: "United States",
     linkedinUrl: "",
     portfolioUrl: "",
     githubUrl: "",
@@ -277,6 +298,7 @@ function createEmptyProfileFormData(): ProfileFormData {
     workStyle: "",
     earliestStartDate: "",
     targetCompensationStart: "",
+    targetCompensationUnit: "",
     targetCompensationTop: "",
     availabilityType: "",
     availableSeasons: [],
@@ -284,6 +306,7 @@ function createEmptyProfileFormData(): ProfileFormData {
     willingToRelocate: "",
     willingToTravel: "",
     noticePeriod: "",
+    noticePeriodCustom: "",
     preferredJobMarkets: [],
     preferredState: "",
     preferredCity: "",
@@ -319,11 +342,77 @@ function formatFileSize(size: number | null) {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function getFileExtension(fileName: string) {
+  const trimmed = fileName.trim();
+  const lastDotIndex = trimmed.lastIndexOf(".");
+
+  if (lastDotIndex <= 0 || lastDotIndex === trimmed.length - 1) {
+    return "";
+  }
+
+  return trimmed.slice(lastDotIndex);
+}
+
+function getFileNameWithoutExtension(fileName: string) {
+  const extension = getFileExtension(fileName);
+  return extension ? fileName.slice(0, -extension.length) : fileName;
+}
+
+function buildRenamedFileName(originalFileName: string, nextBaseName: string) {
+  const trimmedBaseName = nextBaseName.trim().replace(/\s+/g, " ");
+
+  if (!trimmedBaseName) {
+    return "";
+  }
+
+  const extension = getFileExtension(originalFileName);
+  const sanitizedBaseName = trimmedBaseName.replace(/[\\/:*?"<>|]+/g, "").trim();
+
+  if (!sanitizedBaseName || sanitizedBaseName.length > 120) {
+    return "";
+  }
+
+  if (!extension) {
+    return sanitizedBaseName;
+  }
+
+  if (sanitizedBaseName.toLowerCase().endsWith(extension.toLowerCase())) {
+    return sanitizedBaseName;
+  }
+
+  return `${sanitizedBaseName}${extension}`;
+}
+
+function getDocumentPreviewKind(document: SupportingDocumentEntry) {
+  const mimeType = document.mimeType.toLowerCase();
+  const fileName = document.fileName.toLowerCase();
+
+  if (mimeType.includes("pdf") || fileName.endsWith(".pdf")) {
+    return "pdf";
+  }
+
+  if (mimeType.startsWith("image/")) {
+    return "image";
+  }
+
+  return "other";
+}
+
 function formatDate(value: string) {
   return new Intl.DateTimeFormat("en", {
     month: "short",
     day: "numeric",
     year: "numeric",
+  }).format(new Date(value));
+}
+
+function formatDateTime(value: string) {
+  return new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
   }).format(new Date(value));
 }
 
@@ -345,6 +434,89 @@ function toGraduationDate(data: ProfileFormData) {
 
 function normalizeApplicationProfile(value: ProfileRow | null): ApplicationProfileDetails {
   return value?.application_profile ?? {};
+}
+
+function normalizeSavedProfileVersions(value: ApplicationProfileDetails["savedVersions"]): SavedProfileVersion[] {
+  return (value ?? []).filter(
+    (version): version is SavedProfileVersion =>
+      Boolean(
+        version &&
+          typeof version.id === "string" &&
+          typeof version.name === "string" &&
+          typeof version.savedAt === "string" &&
+          (version.kind === "progress" || version.kind === "complete") &&
+          version.snapshot &&
+          typeof version.snapshot === "object",
+      ),
+  );
+}
+
+function createProfileVersionSnapshot(data: ProfileFormData): ProfileVersionSnapshot {
+  return {
+    ...data,
+    availableSeasons: [...data.availableSeasons],
+    preferredJobMarkets: [...data.preferredJobMarkets],
+    languages: [...data.languages],
+    languageEntries: data.languageEntries.map((entry) => ({ ...entry })),
+    roleAreas: [...data.roleAreas],
+    projectEntries: data.projectEntries.map((entry) => ({ ...entry })),
+    certificationEntries: data.certificationEntries.map((entry) => ({ ...entry })),
+    documentEntries: data.documentEntries.map((entry) => ({ ...entry })),
+    experienceEntries: data.experienceEntries.map((entry) => ({ ...entry })),
+  };
+}
+
+function restoreProfileVersionSnapshot(
+  snapshot: Record<string, unknown>,
+  current: ProfileFormData,
+): ProfileFormData {
+  return {
+    ...createEmptyProfileFormData(),
+    ...(snapshot as Partial<ProfileVersionSnapshot>),
+    documentEntries: current.documentEntries,
+  };
+}
+
+function getSavedVersionPreviewData(snapshot: Record<string, unknown>) {
+  const data = snapshot as Partial<ProfileVersionSnapshot>;
+  const fullName = [data.legalFirstName, data.middleName, data.legalLastName].filter(Boolean).join(" ");
+  const education = [data.school, data.degreeLevel, data.major].filter(Boolean).join(" • ");
+  const roleAreas = Array.isArray(data.roleAreas) ? data.roleAreas.filter(Boolean) : [];
+  const projects = Array.isArray(data.projectEntries) ? data.projectEntries : [];
+  const experience = Array.isArray(data.experienceEntries) ? data.experienceEntries : [];
+  const documents = Array.isArray(data.documentEntries) ? data.documentEntries : [];
+  const defaultResumeSnapshot = documents.find((entry) => entry.documentType === "Resume");
+  const skills =
+    typeof data.skills === "string"
+      ? data.skills
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : [];
+
+  return {
+    fullName,
+    cityState: [data.city, data.state].filter(Boolean).join(", "),
+    education,
+    roleAreas,
+    skills,
+    projects,
+    experience,
+    documents,
+    defaultResumeSnapshot,
+    linkedinUrl: typeof data.linkedinUrl === "string" ? data.linkedinUrl : "",
+    portfolioUrl: typeof data.portfolioUrl === "string" ? data.portfolioUrl : "",
+    githubUrl: typeof data.githubUrl === "string" ? data.githubUrl : "",
+  };
+}
+
+function getNextProfileVersionName(savedVersions: SavedProfileVersion[]) {
+  const maxDefaultNumber = savedVersions.reduce((highest, version) => {
+    const match = version.name.match(/^Profile (\d+)$/);
+    return match ? Math.max(highest, Number(match[1])) : highest;
+  }, 0);
+
+  return `Profile ${maxDefaultNumber + 1}`;
 }
 
 function splitFullName(value: string | null | undefined) {
@@ -375,6 +547,42 @@ function splitFullName(value: string | null | undefined) {
 
 function composeFullName(data: Pick<ProfileFormData, "legalFirstName" | "middleName" | "legalLastName">) {
   return [data.legalFirstName, data.middleName, data.legalLastName].filter(Boolean).join(" ");
+}
+
+function normalizeLoadedNameParts(
+  value: Pick<ProfileFormData, "legalFirstName" | "middleName" | "legalLastName">,
+  locationCandidates: Array<string | undefined>,
+) {
+  const normalizedCandidates = new Set(
+    locationCandidates
+      .flatMap((candidate) => candidate?.split(",") ?? [])
+      .map((candidate) => candidate.trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  const middleName = value.middleName.trim();
+  const legalLastName = value.legalLastName.trim();
+
+  const lastNameLooksLikeLocation = normalizedCandidates.has(legalLastName.toLowerCase());
+  const middleNameLooksLikeLocation = normalizedCandidates.has(middleName.toLowerCase());
+
+  if (!lastNameLooksLikeLocation && !middleNameLooksLikeLocation) {
+    return value;
+  }
+
+  if (lastNameLooksLikeLocation && middleName && !middleNameLooksLikeLocation) {
+    return {
+      ...value,
+      middleName: "",
+      legalLastName: middleName,
+    };
+  }
+
+  return {
+    ...value,
+    middleName: middleNameLooksLikeLocation ? "" : middleName,
+    legalLastName: lastNameLooksLikeLocation ? "" : legalLastName,
+  };
 }
 
 function parseLegacyLocation(value: string | undefined) {
@@ -1045,6 +1253,10 @@ function normalizeExtractedInfo(extracted: ExtractedResumeInfo): ExtractedResume
       extracted.targetCompensationStart && isValidCompensationValue(extracted.targetCompensationStart)
         ? extracted.targetCompensationStart
         : "",
+    targetCompensationUnit:
+      extracted.targetCompensationUnit && compensationUnitOptions.includes(extracted.targetCompensationUnit)
+        ? extracted.targetCompensationUnit
+        : "",
     targetCompensationTop:
       extracted.targetCompensationTop && isValidCompensationValue(extracted.targetCompensationTop)
         ? extracted.targetCompensationTop
@@ -1113,7 +1325,7 @@ function validateFieldValue(field: ValidatedFieldName, value: string) {
         ? isValidNamePart(value)
           ? null
           : "Enter a valid preferred name."
-        : "Preferred name is required.";
+        : null;
     case "email":
       return value.trim() ? null : "Email is required.";
     case "phoneCountryCode":
@@ -1193,17 +1405,11 @@ function validateFieldValue(field: ValidatedFieldName, value: string) {
         ? isValidCompensationValue(value)
           ? null
           : "Enter a valid numeric compensation amount."
-        : "Starting compensation is required.";
-    case "targetCompensationTop":
-      if (!value.trim()) {
-        return "Top compensation amount is required.";
-      }
-
-      if (!isValidCompensationValue(value)) {
-        return "Enter a valid numeric compensation amount.";
-      }
-
-      return null;
+        : "Minimum pay expected is required.";
+    case "targetCompensationUnit":
+      return value.trim() ? null : "Select how your minimum pay is measured.";
+    case "noticePeriodCustom":
+      return value.trim() ? null : "Enter your custom notice period.";
     case "preferredState":
       return value.trim() ? null : "Preferred state is required.";
     case "preferredCity":
@@ -1215,7 +1421,6 @@ function getRequiredFieldValues(data: ProfileFormData, email: string): Record<Re
   return {
     legalFirstName: data.legalFirstName,
     legalLastName: data.legalLastName,
-    preferredName: data.preferredName,
     email,
     phoneCountryCode: data.phoneCountryCode,
     phoneType: data.phoneType,
@@ -1233,7 +1438,7 @@ function getRequiredFieldValues(data: ProfileFormData, email: string): Record<Re
     opportunityType: data.opportunityType,
     workStyle: data.workStyle,
     targetCompensationStart: data.targetCompensationStart,
-    targetCompensationTop: data.targetCompensationTop,
+    targetCompensationUnit: data.targetCompensationUnit,
     preferredState: data.preferredState,
     preferredCity: data.preferredCity,
   };
@@ -1248,7 +1453,7 @@ function mergeExtracted(current: ProfileFormData, extracted: ExtractedResumeInfo
       ? normalized.certificationEntries
       : parseLegacyCertifications(normalized.certifications);
 
-  return {
+  const mergedData = {
     ...current,
     legalFirstName: current.legalFirstName || extractedName.legalFirstName || "",
     middleName: current.middleName || extractedName.middleName || "",
@@ -1266,7 +1471,10 @@ function mergeExtracted(current: ProfileFormData, extracted: ExtractedResumeInfo
     state: current.state || normalized.state || "",
     county: current.county || normalized.county || "",
     postalCode: current.postalCode || normalized.postalCode || "",
-    countryRegion: current.countryRegion || normalized.countryRegion || "",
+    countryRegion:
+      current.countryRegion && current.countryRegion !== "United States"
+        ? current.countryRegion
+        : normalized.countryRegion || current.countryRegion || "United States",
     linkedinUrl: current.linkedinUrl || normalized.linkedinUrl || "",
     portfolioUrl: current.portfolioUrl || normalized.portfolioUrl || "",
     githubUrl: current.githubUrl || normalized.githubUrl || "",
@@ -1287,6 +1495,8 @@ function mergeExtracted(current: ProfileFormData, extracted: ExtractedResumeInfo
     earliestStartDate: current.earliestStartDate || normalized.earliestStartDate || "",
     targetCompensationStart:
       current.targetCompensationStart || normalized.targetCompensationStart || "",
+    targetCompensationUnit:
+      current.targetCompensationUnit || normalized.targetCompensationUnit || "",
     targetCompensationTop: current.targetCompensationTop || normalized.targetCompensationTop || "",
     availableSeasons:
       current.availableSeasons.length > 0 ? current.availableSeasons : normalized.availableSeasons ?? [],
@@ -1294,6 +1504,7 @@ function mergeExtracted(current: ProfileFormData, extracted: ExtractedResumeInfo
     willingToRelocate: current.willingToRelocate || normalized.willingToRelocate || "",
     willingToTravel: current.willingToTravel || normalized.willingToTravel || "",
     noticePeriod: current.noticePeriod || normalized.noticePeriod || "",
+    noticePeriodCustom: current.noticePeriodCustom || "",
     preferredState: current.preferredState || normalized.preferredState || "",
     preferredCity: current.preferredCity || normalized.preferredCity || "",
     languages: current.languages.length > 0 ? current.languages : normalized.languages ?? [],
@@ -1309,6 +1520,18 @@ function mergeExtracted(current: ProfileFormData, extracted: ExtractedResumeInfo
       current.projectEntries.length > 0 ? current.projectEntries : normalizeProjectEntries(normalized.projectEntries),
     experienceEntries: mergeExperienceEntriesLocal(current.experienceEntries, normalized.experienceEntries),
     certifications: current.certifications || normalized.certifications || "",
+  };
+
+  return {
+    ...mergedData,
+    ...normalizeLoadedNameParts(
+      {
+        legalFirstName: mergedData.legalFirstName,
+        middleName: mergedData.middleName,
+        legalLastName: mergedData.legalLastName,
+      },
+      [mergedData.city, mergedData.state, mergedData.county, composeLegacyLocation(mergedData)],
+    ),
   };
 }
 
@@ -1345,6 +1568,43 @@ function Field({
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
     </label>
   );
+}
+
+function SectionHeader({
+  title,
+  description,
+  eyebrow,
+}: {
+  title: string;
+  description?: string;
+  eyebrow?: string;
+}) {
+  return (
+    <div className="space-y-1.5">
+      {eyebrow ? (
+        <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">{eyebrow}</p>
+      ) : null}
+      <h2 className="text-lg font-semibold text-ink">{title}</h2>
+      {description ? <p className="max-w-3xl text-sm leading-6 text-slate-600">{description}</p> : null}
+    </div>
+  );
+}
+
+function InlineMessage({
+  tone,
+  children,
+}: {
+  tone: "neutral" | "success" | "info";
+  children: React.ReactNode;
+}) {
+  const toneClass =
+    tone === "success"
+      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+      : tone === "info"
+        ? "border-cyan-200 bg-cyan-50 text-cyan-800"
+        : "border-line bg-slate-50 text-slate-700";
+
+  return <div className={`rounded-2xl border px-4 py-3 text-sm leading-6 ${toneClass}`}>{children}</div>;
 }
 
 function SelectField({
@@ -1550,6 +1810,15 @@ function MultiSelectDropdown({
           </div>
         </div>
       </details>
+      {selected.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {selected.map((item) => (
+            <span key={item} className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+              {item}
+            </span>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1567,6 +1836,14 @@ export function ProfileForm({
   const graduation = splitGraduationDate(profile?.graduation_date);
   const parsedFullName = splitFullName(profile?.full_name);
   const legacyLocation = parseLegacyLocation(details.currentLocation);
+  const normalizedLoadedName = normalizeLoadedNameParts(
+    {
+      legalFirstName: details.legalFirstName ?? parsedFullName.legalFirstName,
+      middleName: details.middleName ?? parsedFullName.middleName,
+      legalLastName: details.legalLastName ?? parsedFullName.legalLastName,
+    },
+    [details.city, details.state, details.county, details.currentLocation, details.preferredCity],
+  );
   const parsedPhone = parsePhoneParts(details.phoneNumber, details.phoneCountryCode);
   const parsedPreferredLocation = parsePreferredLocation(preferences?.preferred_locations.join(", "));
   const legacyWorkEligibility = parseLegacyWorkEligibility(
@@ -1580,6 +1857,22 @@ export function ProfileForm({
   const savedDocumentEntries = buildProfileDocumentEntries(
     initialResumes,
     normalizeDocumentEntries(details.documentEntries),
+  );
+  const serverSavedVersions = useMemo(
+    () => normalizeSavedProfileVersions(details.savedVersions),
+    [details.savedVersions],
+  );
+  const serverSavedVersionsSignature = useMemo(
+    () =>
+      JSON.stringify(
+        serverSavedVersions.map((version) => ({
+          id: version.id,
+          name: version.name,
+          savedAt: version.savedAt,
+          kind: version.kind,
+        })),
+      ),
+    [serverSavedVersions],
   );
   const serverExperienceEntries = normalizeExperienceEntries(details.experienceEntries);
   const serverExperienceEntriesSignature = JSON.stringify(
@@ -1607,12 +1900,20 @@ export function ProfileForm({
   const [documentMessage, setDocumentMessage] = useState<string | null>(null);
   const [documentType, setDocumentType] = useState<(typeof documentTypeOptions)[number]>("Resume");
   const [expandedDocumentId, setExpandedDocumentId] = useState<string | null>(null);
+  const [documentPreviewUrls, setDocumentPreviewUrls] = useState<Record<string, string>>({});
+  const [loadingPreviewDocumentId, setLoadingPreviewDocumentId] = useState<string | null>(null);
+  const [renamingDocumentId, setRenamingDocumentId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [savedVersions, setSavedVersions] = useState(serverSavedVersions);
+  const [previewingVersionId, setPreviewingVersionId] = useState<string | null>(null);
+  const [renamingVersionId, setRenamingVersionId] = useState<string | null>(null);
+  const [versionNameDraft, setVersionNameDraft] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ValidatedFieldName, string>>>({});
   const inputRefs = useRef<Partial<Record<ValidatedFieldName, HTMLElement | null>>>({});
   const [formData, setFormData] = useState<ProfileFormData>({
-    legalFirstName: details.legalFirstName ?? parsedFullName.legalFirstName,
-    middleName: details.middleName ?? parsedFullName.middleName,
-    legalLastName: details.legalLastName ?? parsedFullName.legalLastName,
+    legalFirstName: normalizedLoadedName.legalFirstName,
+    middleName: normalizedLoadedName.middleName,
+    legalLastName: normalizedLoadedName.legalLastName,
     preferredName: details.preferredName ?? "",
     phoneCountryCode: isValidPhoneCountryCode(details.phoneCountryCode ?? "")
       ? details.phoneCountryCode ?? "+1"
@@ -1625,7 +1926,7 @@ export function ProfileForm({
     state: details.state ?? legacyLocation.state,
     county: details.county ?? legacyLocation.county,
     postalCode: details.postalCode ?? "",
-    countryRegion: details.countryRegion ?? "",
+    countryRegion: details.countryRegion ?? "United States",
     linkedinUrl: details.linkedinUrl ?? "",
     portfolioUrl: details.portfolioUrl ?? "",
     githubUrl: details.githubUrl ?? "",
@@ -1646,6 +1947,7 @@ export function ProfileForm({
     workStyle: details.workStyle ?? "",
     earliestStartDate: details.earliestStartDate ?? "",
     targetCompensationStart: details.targetCompensationStart ?? "",
+    targetCompensationUnit: details.targetCompensationUnit ?? "",
     targetCompensationTop: details.targetCompensationTop ?? "",
     availabilityType: details.availabilityType ?? "",
     availableSeasons: details.availableSeasons ?? [],
@@ -1653,6 +1955,7 @@ export function ProfileForm({
     willingToRelocate: details.willingToRelocate ?? "",
     willingToTravel: details.willingToTravel ?? "",
     noticePeriod: details.noticePeriod ?? "",
+    noticePeriodCustom: details.noticePeriodCustom ?? "",
     preferredJobMarkets: details.preferredJobMarkets ?? [],
     preferredState: details.preferredState ?? parsedPreferredLocation.preferredState,
     preferredCity: details.preferredCity ?? parsedPreferredLocation.preferredCity,
@@ -1676,6 +1979,9 @@ export function ProfileForm({
     referencesNote: details.referencesNote ?? "",
     professionalSummary: details.professionalSummary ?? "",
   });
+  const [earliestStartDateDraft, setEarliestStartDateDraft] = useState(() =>
+    splitStoredDateValue(details.earliestStartDate ?? ""),
+  );
 
   const defaultResume = resumes.find((resume) => resume.is_default) ?? resumes[0];
   const documentCount = formData.documentEntries.length;
@@ -1689,18 +1995,6 @@ export function ProfileForm({
       error: validateFieldValue(field, completionValues[field]),
     }))
     .filter((item) => Boolean(item.error));
-
-  if (
-    !missingRequiredItems.find((item) => item.field === "targetCompensationStart" || item.field === "targetCompensationTop") &&
-    Number(formData.targetCompensationTop) < Number(formData.targetCompensationStart)
-  ) {
-    missingRequiredItems.push({
-      field: "targetCompensationTop",
-      label: requiredFieldLabels.targetCompensationTop,
-      section: requiredFieldSections.targetCompensationTop,
-      error: "Top compensation must be greater than or equal to the starting amount.",
-    });
-  }
 
   const totalRequiredItems = Object.keys(completionValues).length;
   const completedRequiredItems = Math.max(totalRequiredItems - missingRequiredItems.length, 0);
@@ -1729,8 +2023,44 @@ export function ProfileForm({
     });
   }, [serverExperienceEntriesSignature]);
 
+  useEffect(() => {
+    setSavedVersions(serverSavedVersions);
+  }, [serverSavedVersionsSignature]);
+
+  useEffect(() => {
+    setEarliestStartDateDraft(splitStoredDateValue(formData.earliestStartDate));
+  }, [formData.earliestStartDate]);
+
+  function scrollToSection(sectionName: string) {
+    const sectionId = sectionIdByName[sectionName];
+    if (!sectionId) {
+      return;
+    }
+
+    const element = document.getElementById(sectionId);
+    if (!element) {
+      return;
+    }
+
+    element.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   function updateField(field: keyof ProfileFormData, value: string) {
     setFormData((current) => ({ ...current, [field]: value }));
+  }
+
+  function updateEarliestStartDateDraft(patch: Partial<ReturnType<typeof splitStoredDateValue>>) {
+    setEarliestStartDateDraft((current) => {
+      const nextDraft = { ...current, ...patch };
+      const nextValue = composeStoredDateValue(nextDraft.month, nextDraft.day, nextDraft.year);
+      updateField("earliestStartDate", nextValue);
+
+      if (nextValue) {
+        void validateField("earliestStartDate", nextValue);
+      }
+
+      return nextDraft;
+    });
   }
 
   function setFieldRef(field: ValidatedFieldName, node: HTMLElement | null) {
@@ -1739,7 +2069,14 @@ export function ProfileForm({
 
   function validateField(field: ValidatedFieldName, nextValue?: string) {
     const values = getRequiredFieldValues(formData, email);
-    const fallbackValue = field === "gpa" ? formData.gpa : values[field];
+    const fallbackValue =
+      field === "gpa"
+        ? formData.gpa
+        : field === "preferredName"
+          ? formData.preferredName
+          : field === "noticePeriodCustom"
+            ? formData.noticePeriodCustom
+            : values[field];
     const error = validateFieldValue(field, nextValue ?? fallbackValue);
 
     setFieldErrors((current) => ({
@@ -1752,7 +2089,7 @@ export function ProfileForm({
 
   function validateRequiredFields() {
     const values = getRequiredFieldValues(formData, email);
-    const nextErrors: Partial<Record<RequiredFieldName, string>> = {};
+    const nextErrors: Partial<Record<ValidatedFieldName, string>> = {};
 
     (Object.keys(values) as RequiredFieldName[]).forEach((field) => {
       const error = validateFieldValue(field, values[field]);
@@ -1761,20 +2098,20 @@ export function ProfileForm({
       }
     });
 
-    if (
-      !nextErrors.targetCompensationStart &&
-      !nextErrors.targetCompensationTop &&
-      Number(formData.targetCompensationTop) < Number(formData.targetCompensationStart)
-    ) {
-      nextErrors.targetCompensationTop = "Top compensation must be greater than or equal to the starting amount.";
+    if (formData.noticePeriod === "Other") {
+      const noticePeriodCustomError = validateFieldValue("noticePeriodCustom", formData.noticePeriodCustom);
+
+      if (noticePeriodCustomError) {
+        nextErrors.noticePeriodCustom = noticePeriodCustomError;
+      }
     }
 
     setFieldErrors(nextErrors);
     return nextErrors;
   }
 
-  function focusFirstInvalidField(errors: Partial<Record<RequiredFieldName, string>>) {
-    const firstInvalidField = (Object.keys(errors) as RequiredFieldName[])[0];
+  function focusFirstInvalidField(errors: Partial<Record<ValidatedFieldName, string>>) {
+    const firstInvalidField = (Object.keys(errors) as ValidatedFieldName[])[0];
     const node = firstInvalidField ? inputRefs.current[firstInvalidField] : null;
 
     if (node && "focus" in node) {
@@ -2045,6 +2382,13 @@ export function ProfileForm({
       return;
     }
 
+    setDocumentPreviewUrls((current) => {
+      const next = { ...current };
+      delete next[document.id];
+      return next;
+    });
+    setRenamingDocumentId((current) => (current === document.id ? null : current));
+
     let nextResumes = resumes;
     let nextDocumentEntries = formData.documentEntries.filter((entry) => entry.id !== document.id);
 
@@ -2087,6 +2431,109 @@ export function ProfileForm({
     }
   }
 
+  async function ensureDocumentPreviewUrl(document: SupportingDocumentEntry) {
+    if (documentPreviewUrls[document.id]) {
+      return documentPreviewUrls[document.id]!;
+    }
+
+    setLoadingPreviewDocumentId(document.id);
+    const signedUrlResult = await supabase.storage.from(bucket).createSignedUrl(document.storagePath, 60 * 60);
+    setLoadingPreviewDocumentId((current) => (current === document.id ? null : current));
+
+    if (signedUrlResult.error || !signedUrlResult.data?.signedUrl) {
+      throw new Error(signedUrlResult.error?.message ?? "Preview link could not be created.");
+    }
+
+    setDocumentPreviewUrls((current) => ({
+      ...current,
+      [document.id]: signedUrlResult.data.signedUrl,
+    }));
+
+    return signedUrlResult.data.signedUrl;
+  }
+
+  async function handleDocumentToggle(document: SupportingDocumentEntry) {
+    if (expandedDocumentId === document.id) {
+      setExpandedDocumentId(null);
+      setRenamingDocumentId((current) => (current === document.id ? null : current));
+      return;
+    }
+
+    setExpandedDocumentId(document.id);
+
+    try {
+      await ensureDocumentPreviewUrl(document);
+    } catch (error) {
+      setDocumentMessage(error instanceof Error ? error.message : "Preview could not be loaded.");
+    }
+  }
+
+  function startRenamingDocument(document: SupportingDocumentEntry) {
+    setRenamingDocumentId(document.id);
+    setRenameDraft(getFileNameWithoutExtension(document.fileName));
+    setExpandedDocumentId(document.id);
+    void ensureDocumentPreviewUrl(document).catch((error) => {
+      setDocumentMessage(error instanceof Error ? error.message : "Preview could not be loaded.");
+    });
+  }
+
+  function updateDocumentFileName(documentId: string, fileName: string) {
+    setFormData((current) => ({
+      ...current,
+      documentEntries: current.documentEntries.map((entry) =>
+        entry.id === documentId ? { ...entry, fileName } : entry,
+      ),
+    }));
+  }
+
+  async function handleDocumentRenameSave(document: SupportingDocumentEntry) {
+    const nextFileName = buildRenamedFileName(document.fileName, renameDraft);
+
+    if (!nextFileName) {
+      setDocumentMessage("Enter a valid file name with fewer than 120 characters.");
+      return;
+    }
+
+    setDocumentMessage(null);
+
+    try {
+      if (document.resumeId) {
+        const updateResult = await supabase.from("resumes").update({ file_name: nextFileName }).eq("id", document.resumeId);
+
+        if (updateResult.error) {
+          throw new Error(updateResult.error.message);
+        }
+
+        const nextResumes = resumes.map((resume) =>
+          resume.id === document.resumeId ? { ...resume, file_name: nextFileName } : resume,
+        );
+        setResumes(nextResumes);
+
+        const nextDocumentEntries = buildProfileDocumentEntries(
+          nextResumes,
+          formData.documentEntries.map((entry) =>
+            entry.id === document.id ? { ...entry, fileName: nextFileName } : entry,
+          ),
+        );
+
+        await persistDocumentEntries(nextDocumentEntries);
+      } else {
+        const nextDocumentEntries = formData.documentEntries.map((entry) =>
+          entry.id === document.id ? { ...entry, fileName: nextFileName } : entry,
+        );
+
+        await persistDocumentEntries(nextDocumentEntries);
+      }
+
+      updateDocumentFileName(document.id, nextFileName);
+      setRenamingDocumentId(null);
+      setRenameDraft("");
+      setDocumentMessage("File name updated.");
+    } catch (error) {
+      setDocumentMessage(error instanceof Error ? error.message : "File name could not be updated.");
+    }
+  }
+
   function updateDocumentNote(documentId: string, note: string) {
     setFormData((current) => ({
       ...current,
@@ -2108,7 +2555,7 @@ export function ProfileForm({
     }
   }
 
-  async function persistProfile(data: ProfileFormData) {
+  async function persistProfile(data: ProfileFormData, versionsOverride: SavedProfileVersion[] = savedVersions) {
     const applicationProfile: ApplicationProfileDetails = {
       legalFirstName: data.legalFirstName,
       middleName: data.middleName,
@@ -2146,6 +2593,7 @@ export function ProfileForm({
       workStyle: data.workStyle,
       earliestStartDate: data.earliestStartDate,
       targetCompensationStart: data.targetCompensationStart,
+      targetCompensationUnit: data.targetCompensationUnit,
       targetCompensationTop: data.targetCompensationTop,
       availabilityType: data.availabilityType,
       availableSeasons: data.availableSeasons,
@@ -2153,6 +2601,7 @@ export function ProfileForm({
       willingToRelocate: data.willingToRelocate,
       willingToTravel: data.willingToTravel,
       noticePeriod: data.noticePeriod,
+      noticePeriodCustom: data.noticePeriodCustom,
       preferredJobMarkets: data.preferredJobMarkets,
       preferredState: data.preferredState,
       preferredCity: data.preferredCity,
@@ -2172,6 +2621,7 @@ export function ProfileForm({
       certifications: composeLegacyCertifications(data.certificationEntries),
       referencesNote: data.referencesNote,
       professionalSummary: data.professionalSummary,
+      savedVersions: versionsOverride,
     };
 
     const { error: profileError } = await supabase.from("profiles").upsert(
@@ -2350,8 +2800,25 @@ export function ProfileForm({
     event.target.value = "";
   }
 
-  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function handleSaveProgress() {
+    setIsSaving(true);
+    setMessage(null);
+
+    try {
+      await persistProfile(formData);
+      setMessage("Progress saved. You can keep refining this profile whenever you're ready.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Profile could not be saved.");
+    }
+
+    setIsSaving(false);
+  }
+
+  async function handleSaveCompleteProfile() {
+    if (!profileReadyForApplications) {
+      return;
+    }
+
     setIsSaving(true);
     setMessage(null);
 
@@ -2364,14 +2831,126 @@ export function ProfileForm({
       return;
     }
 
+    const versionName = getNextProfileVersionName(savedVersions);
+    const nextVersions = [
+      ...savedVersions,
+      {
+        id: crypto.randomUUID(),
+        name: versionName,
+        savedAt: new Date().toISOString(),
+        kind: "complete" as const,
+        snapshot: createProfileVersionSnapshot(formData),
+      },
+    ];
+
     try {
-      await persistProfile(formData);
-      setMessage("Profile saved. Refreshing the page will keep these application-ready details.");
+      await persistProfile(formData, nextVersions);
+      setSavedVersions(nextVersions);
+      setMessage(`${versionName} saved as a complete profile version.`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Profile could not be saved.");
+      setMessage(error instanceof Error ? error.message : "Complete profile version could not be saved.");
     }
 
     setIsSaving(false);
+  }
+
+  async function handleApplySavedVersion(version: SavedProfileVersion) {
+    const shouldApply = window.confirm(
+      `Apply ${version.name} to your current profile? This will overwrite the fields currently on this page.`,
+    );
+
+    if (!shouldApply) {
+      return;
+    }
+
+    const nextData = restoreProfileVersionSnapshot(version.snapshot, formData);
+    setIsSaving(true);
+    setMessage(null);
+
+    try {
+      await persistProfile(nextData, savedVersions);
+      setFormData(nextData);
+      setFieldErrors({});
+      setPreviewingVersionId(null);
+      setMessage(`${version.name} is now applied to your current profile.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Saved profile version could not be applied.");
+    }
+
+    setIsSaving(false);
+  }
+
+  function startRenamingSavedVersion(version: SavedProfileVersion) {
+    setRenamingVersionId(version.id);
+    setVersionNameDraft(version.name);
+    setMessage(null);
+  }
+
+  async function handleSaveSavedVersionName(versionId: string) {
+    const nextName = versionNameDraft.trim().replace(/\s+/g, " ");
+
+    if (!nextName) {
+      setMessage("Version name cannot be empty.");
+      return;
+    }
+
+    if (nextName.length > 80) {
+      setMessage("Version name is too long.");
+      return;
+    }
+
+    const nextVersions = savedVersions.map((version) =>
+      version.id === versionId ? { ...version, name: nextName } : version,
+    );
+
+    setIsSaving(true);
+    setMessage(null);
+
+    try {
+      await persistProfile(formData, nextVersions);
+      setSavedVersions(nextVersions);
+      setRenamingVersionId(null);
+      setVersionNameDraft("");
+      setMessage("Saved profile version renamed.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Saved profile version could not be renamed.");
+    }
+
+    setIsSaving(false);
+  }
+
+  async function handleDeleteSavedVersion(version: SavedProfileVersion) {
+    const shouldDelete = window.confirm(`Delete ${version.name}? This will remove only the saved version snapshot.`);
+
+    if (!shouldDelete) {
+      return;
+    }
+
+    const nextVersions = savedVersions.filter((savedVersion) => savedVersion.id !== version.id);
+    setIsSaving(true);
+    setMessage(null);
+
+    try {
+      await persistProfile(formData, nextVersions);
+      setSavedVersions(nextVersions);
+      if (renamingVersionId === version.id) {
+        setRenamingVersionId(null);
+        setVersionNameDraft("");
+      }
+      if (previewingVersionId === version.id) {
+        setPreviewingVersionId(null);
+      }
+      setMessage("Saved profile version deleted.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Saved profile version could not be deleted.");
+    }
+
+    setIsSaving(false);
+  }
+
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await handleSaveProgress();
   }
 
   async function handleClearProfile() {
@@ -2393,6 +2972,13 @@ export function ProfileForm({
       setFormData(createEmptyProfileFormData());
       setResumes([]);
       setExpandedDocumentId(null);
+      setDocumentPreviewUrls({});
+      setRenamingDocumentId(null);
+      setRenameDraft("");
+      setSavedVersions([]);
+      setPreviewingVersionId(null);
+      setRenamingVersionId(null);
+      setVersionNameDraft("");
       setFieldErrors({});
       setDocumentType("Resume");
       setIsConfirmingClear(false);
@@ -2470,13 +3056,27 @@ export function ProfileForm({
                       Missing sections: {incompleteSections.join(", ")}
                     </p>
                     <div className="flex flex-wrap gap-2">
+                      {incompleteSections.map((section) => (
+                        <button
+                          key={section}
+                          type="button"
+                          onClick={() => scrollToSection(section)}
+                          className="rounded-full border border-line bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition hover:border-accent/40 hover:text-ink"
+                        >
+                          Go to {section}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
                       {missingRequiredItems.slice(0, 6).map((item) => (
-                        <span
+                        <button
                           key={item.field}
+                          type="button"
+                          onClick={() => scrollToSection(item.section)}
                           className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700"
                         >
                           {item.label}
-                        </span>
+                        </button>
                       ))}
                       {missingRequiredItems.length > 6 ? (
                         <span className="rounded-full border border-line bg-white px-3 py-1 text-xs font-semibold text-slate-600">
@@ -2507,13 +3107,173 @@ export function ProfileForm({
       </section>
 
       <section className={sectionClass}>
+        <SectionHeader
+          title="Saved profile versions"
+          description="Keep complete profile snapshots here so you can restore a polished version later without rebuilding it from scratch."
+        />
+        <div className="mt-5 space-y-3">
+          {savedVersions.length === 0 ? (
+            <div className={emptyStateClass}>
+              No saved profile versions yet. Once your profile reaches 100% completion, use <span className="font-semibold text-ink">Save complete profile</span> to store a reusable snapshot here.
+            </div>
+          ) : (
+            savedVersions
+              .slice()
+              .sort((left, right) => new Date(right.savedAt).getTime() - new Date(left.savedAt).getTime())
+              .map((version) => {
+                const isRenaming = renamingVersionId === version.id;
+                const isPreviewing = previewingVersionId === version.id;
+                const preview = getSavedVersionPreviewData(version.snapshot);
+
+                return (
+                  <div
+                    key={version.id}
+                    className="space-y-4 rounded-3xl border border-line bg-slate-50/80 p-4"
+                  >
+                    <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                      <div className="space-y-1">
+                        {isRenaming ? (
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                            <input
+                              className={`${inputClass} sm:max-w-sm`}
+                              value={versionNameDraft}
+                              onChange={(event) => setVersionNameDraft(event.target.value)}
+                              placeholder="Enter version name"
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleSaveSavedVersionName(version.id)}
+                                className={secondaryButtonClass}
+                              >
+                                Save name
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingVersionId(null);
+                                  setVersionNameDraft("");
+                                }}
+                                className={secondaryButtonClass}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-3">
+                            <p className="text-base font-semibold text-ink">{version.name}</p>
+                            <span className={subtleTagClass}>
+                              Saved {formatDateTime(version.savedAt)}
+                            </span>
+                          </div>
+                        )}
+                        <p className="text-sm text-slate-600">
+                          Recover this snapshot to overwrite the current profile fields while keeping your account and uploaded documents intact.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2 lg:flex-nowrap lg:justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewingVersionId((current) => (current === version.id ? null : version.id))}
+                          className={secondaryButtonClass}
+                        >
+                          {isPreviewing ? "Hide preview" : "Preview"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleApplySavedVersion(version)}
+                          className={secondaryButtonClass}
+                        >
+                          Recover
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => startRenamingSavedVersion(version)}
+                          className={secondaryButtonClass}
+                        >
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSavedVersion(version)}
+                          className={dangerGhostButtonClass}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                    {isPreviewing ? (
+                      <div className="rounded-3xl border border-line bg-white/90 p-4">
+                        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">Basic info</p>
+                            <p className="text-sm font-semibold text-ink">{preview.fullName || "No saved name"}</p>
+                            <p className="text-sm text-slate-600">{preview.cityState || "No saved city or state"}</p>
+                          </div>
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">Education</p>
+                            <p className="text-sm font-semibold text-ink">{preview.education || "No saved education details"}</p>
+                          </div>
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">Completion</p>
+                            <p className="text-sm font-semibold text-ink">{version.kind === "complete" ? "Complete snapshot" : "Progress snapshot"}</p>
+                            <p className="text-sm text-slate-600">Saved {formatDateTime(version.savedAt)}</p>
+                          </div>
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">Work history</p>
+                            <p className="text-sm font-semibold text-ink">
+                              {preview.experience.length} saved {preview.experience.length === 1 ? "entry" : "entries"}
+                            </p>
+                            <p className="text-sm text-slate-600">
+                              {preview.experience
+                                .slice(0, 2)
+                                .map((entry) => [entry.jobTitle, entry.company].filter(Boolean).join(" at "))
+                                .filter(Boolean)
+                                .join(" • ") || "No saved work history"}
+                            </p>
+                          </div>
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">Projects and targeting</p>
+                            <p className="text-sm font-semibold text-ink">
+                              {preview.projects.length} saved {preview.projects.length === 1 ? "project" : "projects"}
+                            </p>
+                            <p className="text-sm text-slate-600">
+                              {preview.roleAreas.length > 0 ? preview.roleAreas.join(", ") : "No saved role areas"}
+                            </p>
+                            <p className="text-sm text-slate-600">
+                              {preview.skills.slice(0, 6).join(", ") || "No saved core skills"}
+                            </p>
+                          </div>
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">Links and documents</p>
+                            <p className="text-sm font-semibold text-ink">
+                              {[preview.linkedinUrl, preview.portfolioUrl, preview.githubUrl].filter(Boolean).length} saved professional links
+                            </p>
+                            <p className="text-sm text-slate-600">
+                              {preview.defaultResumeSnapshot
+                                ? `Default resume: ${preview.defaultResumeSnapshot.fileName}`
+                                : preview.documents.length > 0
+                                  ? `${preview.documents.length} saved document references`
+                                  : "No saved document snapshot"}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })
+          )}
+        </div>
+      </section>
+
+      <section id="profile-documents" className={sectionClass}>
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div className="space-y-1">
-            <h2 className="text-lg font-semibold text-ink">Documents</h2>
-            <p className="text-sm text-slate-600">
-              Manage resumes, cover letters, and transcripts in one place. Add a short note so you can tell tailored files apart later.
-            </p>
-          </div>
+          <SectionHeader
+            title="Documents"
+            description="Manage resumes, cover letters, and transcripts in one place. Add a short note so you can tell tailored files apart later."
+          />
           <div className="grid gap-3 sm:grid-cols-[12rem_auto]">
             <SelectField
               label="Document type"
@@ -2550,14 +3310,13 @@ export function ProfileForm({
           </span>
           <span>Supported categories: Resume, Cover letter, Transcript, Other.</span>
         </div>
-        <div className="mt-4 space-y-2">
-          {message ? <p className="text-sm text-slate-600">{message}</p> : null}
-          {extractionMessage ? <p className="text-sm text-cyan-700">{extractionMessage}</p> : null}
-          {documentMessage ? <p className="text-sm text-slate-600">{documentMessage}</p> : null}
+        <div className="mt-4 space-y-3">
+          {extractionMessage ? <InlineMessage tone="info">{extractionMessage}</InlineMessage> : null}
+          {documentMessage ? <InlineMessage tone="neutral">{documentMessage}</InlineMessage> : null}
         </div>
         <div className="mt-5 space-y-4">
           {formData.documentEntries.length === 0 ? (
-            <div className="rounded-3xl border border-dashed border-line bg-slate-50 p-5 text-sm text-slate-600">
+            <div className={emptyStateClass}>
               No documents uploaded yet. Start with a resume, then add cover letters or transcripts as needed.
             </div>
           ) : (
@@ -2570,12 +3329,12 @@ export function ProfileForm({
               return (
                 <div key={document.id} className="rounded-3xl border border-line bg-slate-50/80 p-5">
                   <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-                    <div className="space-y-2">
+                    <div className="min-w-0 space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-semibold text-ink">{document.fileName}</h3>
-                        <span className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-slate-600">
-                          {document.documentType}
-                        </span>
+                        <h3 className="max-w-full truncate text-base font-semibold text-ink lg:max-w-[32rem]">
+                          {document.fileName}
+                        </h3>
+                        <span className={subtleTagClass}>{document.documentType}</span>
                         {isDefaultResume ? (
                           <span className="rounded-full bg-cyan-100 px-3 py-1 text-xs font-semibold text-cyan-700">
                             Default resume
@@ -2583,48 +3342,152 @@ export function ProfileForm({
                         ) : null}
                       </div>
                       <div className="flex flex-wrap gap-2 text-xs text-slate-500">
-                        <span className="rounded-full bg-white px-3 py-1">
-                          Uploaded {formatDate(document.createdAt)}
-                        </span>
-                        <span className="rounded-full bg-white px-3 py-1">{document.mimeType || "Unknown type"}</span>
-                        <span className="rounded-full bg-white px-3 py-1">{formatFileSize(document.fileSizeBytes)}</span>
+                        <span className={subtleTagClass}>Uploaded {formatDate(document.createdAt)}</span>
+                        <span className={subtleTagClass}>{document.mimeType || "Unknown type"}</span>
+                        <span className={subtleTagClass}>{formatFileSize(document.fileSizeBytes)}</span>
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-2 lg:justify-end">
                       <button
                         type="button"
-                        onClick={() => setExpandedDocumentId(isExpanded ? null : document.id)}
-                        className="rounded-2xl border border-line bg-white px-4 py-2 text-sm font-semibold text-ink transition hover:border-accent/40"
+                        onClick={() => handleDocumentToggle(document)}
+                        className={secondaryButtonClass}
                       >
                         {isExpanded ? "Hide details" : "View details"}
                       </button>
                       <button
                         type="button"
+                        onClick={() => startRenamingDocument(document)}
+                        className={secondaryButtonClass}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleDocumentDelete(document)}
-                        className="rounded-2xl border border-red-200 bg-white px-4 py-2 text-sm font-semibold text-red-600 transition hover:bg-red-50"
+                        className={dangerGhostButtonClass}
                       >
                         Delete file
                       </button>
                     </div>
                   </div>
                   {isExpanded ? (
-                    <div className="mt-4 grid gap-4 border-t border-line pt-4 md:grid-cols-[minmax(0,1fr)_auto]">
-                      <Field label="Note / remark">
-                        <textarea
-                          className={`${inputClass} min-h-24`}
-                          value={document.note ?? ""}
-                          onChange={(event) => updateDocumentNote(document.id, event.target.value)}
-                          placeholder="Tailored for SWE internships"
-                        />
-                      </Field>
-                      <div className="flex items-end">
-                        <button
-                          type="button"
-                          onClick={() => handleDocumentNoteSave(document.id)}
-                          className="rounded-2xl bg-slate-950 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
-                        >
-                          Save note
-                        </button>
+                    <div className="mt-4 space-y-4 border-t border-line pt-4">
+                      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+                        <div className="space-y-3 rounded-3xl border border-line bg-white p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <p className="text-sm font-semibold text-ink">Preview</p>
+                              <p className="text-xs text-slate-500">
+                                {getDocumentPreviewKind(document) === "pdf"
+                                  ? "PDF preview"
+                                  : getDocumentPreviewKind(document) === "image"
+                                    ? "Image preview"
+                                    : "Preview is not supported for this file type."}
+                              </p>
+                            </div>
+                            {documentPreviewUrls[document.id] ? (
+                              <a
+                                href={documentPreviewUrls[document.id]}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={secondaryButtonClass}
+                              >
+                                Open file
+                              </a>
+                            ) : null}
+                          </div>
+                          {loadingPreviewDocumentId === document.id ? (
+                            <div className="rounded-2xl border border-dashed border-line bg-slate-50 px-4 py-10 text-center text-sm text-slate-500">
+                              Loading preview...
+                            </div>
+                          ) : getDocumentPreviewKind(document) === "pdf" && documentPreviewUrls[document.id] ? (
+                            <iframe
+                              src={documentPreviewUrls[document.id]}
+                              title={`${document.fileName} preview`}
+                              className="h-[24rem] w-full rounded-2xl border border-line bg-slate-50"
+                            />
+                          ) : getDocumentPreviewKind(document) === "image" && documentPreviewUrls[document.id] ? (
+                            <img
+                              src={documentPreviewUrls[document.id]}
+                              alt={document.fileName}
+                              className="max-h-[24rem] w-full rounded-2xl border border-line bg-slate-50 object-contain"
+                            />
+                          ) : (
+                            <div className="space-y-3 rounded-2xl border border-dashed border-line bg-slate-50 p-4 text-sm text-slate-600">
+                              <p>Preview is not supported for this file type in the page.</p>
+                              <p>Use Open file to view the uploaded document in a new tab.</p>
+                            </div>
+                          )}
+                        </div>
+                        <div className="space-y-4">
+                          <div className="rounded-3xl border border-line bg-white p-4">
+                            <div className="space-y-3">
+                              <Field label="Display name">
+                                <div className="space-y-3">
+                                  <input
+                                    className={inputClass}
+                                    value={renamingDocumentId === document.id ? renameDraft : document.fileName}
+                                    onChange={(event) => setRenameDraft(event.target.value)}
+                                    disabled={renamingDocumentId !== document.id}
+                                    placeholder="Enter document name"
+                                  />
+                                  <div className="flex flex-wrap gap-2">
+                                    {renamingDocumentId === document.id ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDocumentRenameSave(document)}
+                                          className="rounded-2xl bg-slate-950 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
+                                        >
+                                          Save name
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setRenamingDocumentId(null);
+                                            setRenameDraft("");
+                                          }}
+                                          className={secondaryButtonClass}
+                                        >
+                                          Cancel
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => startRenamingDocument(document)}
+                                        className={secondaryButtonClass}
+                                      >
+                                        Edit name
+                                      </button>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-slate-500">
+                                    The file extension stays the same. Renaming updates document metadata only.
+                                  </p>
+                                </div>
+                              </Field>
+                              <Field label="Note / remark">
+                                <textarea
+                                  className={`${inputClass} min-h-28 resize-y`}
+                                  value={document.note ?? ""}
+                                  onChange={(event) => updateDocumentNote(document.id, event.target.value)}
+                                  placeholder="Add a short note for this file"
+                                />
+                              </Field>
+                            </div>
+                          </div>
+                          <div className="flex items-end justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleDocumentNoteSave(document.id)}
+                              className="rounded-2xl bg-slate-950 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
+                            >
+                              Save note
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   ) : null}
@@ -2635,13 +3498,11 @@ export function ProfileForm({
         </div>
       </section>
 
-      <section className={sectionClass}>
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold text-ink">Basic information</h2>
-          <p className="text-sm text-slate-600">
-            Contact details commonly requested on applications. Review anything extracted before applying.
-          </p>
-        </div>
+      <section id="profile-basic-information" className={sectionClass}>
+        <SectionHeader
+          title="Basic information"
+          description="Contact details commonly requested on applications. Review anything extracted before applying."
+        />
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           <Field label="Legal first name" error={fieldErrors.legalFirstName}>
             <input
@@ -2650,7 +3511,7 @@ export function ProfileForm({
               value={formData.legalFirstName}
               onChange={(event) => updateField("legalFirstName", event.target.value)}
               onBlur={() => validateField("legalFirstName")}
-              placeholder="Ada"
+              placeholder="Enter legal first name"
             />
           </Field>
           <Field label="Middle name">
@@ -2658,7 +3519,7 @@ export function ProfileForm({
               className={inputClass}
               value={formData.middleName}
               onChange={(event) => updateField("middleName", event.target.value)}
-              placeholder="Byron"
+              placeholder="Enter middle name"
             />
           </Field>
           <Field label="Legal last name" error={fieldErrors.legalLastName}>
@@ -2668,7 +3529,7 @@ export function ProfileForm({
               value={formData.legalLastName}
               onChange={(event) => updateField("legalLastName", event.target.value)}
               onBlur={() => validateField("legalLastName")}
-              placeholder="Lovelace"
+              placeholder="Enter legal last name"
             />
           </Field>
           <Field label="Preferred name" error={fieldErrors.preferredName}>
@@ -2678,7 +3539,7 @@ export function ProfileForm({
               value={formData.preferredName}
               onChange={(event) => updateField("preferredName", event.target.value)}
               onBlur={() => validateField("preferredName")}
-              placeholder="Ada"
+              placeholder="Enter preferred name"
             />
           </Field>
           <Field label="Email" error={fieldErrors.email}>
@@ -2717,7 +3578,7 @@ export function ProfileForm({
                 value={formData.phoneNumber}
                 onChange={(event) => updateField("phoneNumber", event.target.value)}
                 onBlur={() => validateField("phoneNumber")}
-                placeholder="555 123 4567"
+                placeholder="Enter phone number"
               />
             </Field>
           </div>
@@ -2728,7 +3589,7 @@ export function ProfileForm({
               value={formData.addressLine1}
               onChange={(event) => updateField("addressLine1", event.target.value)}
               onBlur={() => validateField("addressLine1")}
-              placeholder="123 Main Street"
+              placeholder="Enter street address"
             />
           </Field>
           <Field label="Address line 2">
@@ -2736,7 +3597,7 @@ export function ProfileForm({
               className={inputClass}
               value={formData.addressLine2}
               onChange={(event) => updateField("addressLine2", event.target.value)}
-              placeholder="Apt 4B"
+              placeholder="Add apartment, suite, or unit"
             />
           </Field>
           <Field label="City" error={fieldErrors.city}>
@@ -2746,7 +3607,7 @@ export function ProfileForm({
               value={formData.city}
               onChange={(event) => updateField("city", event.target.value)}
               onBlur={() => validateField("city")}
-              placeholder="New York"
+              placeholder="Enter city"
             />
           </Field>
           <Field label="State" error={fieldErrors.state}>
@@ -2756,7 +3617,7 @@ export function ProfileForm({
               value={formData.state}
               onChange={(event) => updateField("state", event.target.value)}
               onBlur={() => validateField("state")}
-              placeholder="NY"
+              placeholder="Enter state"
             />
           </Field>
           <Field label="County">
@@ -2764,7 +3625,7 @@ export function ProfileForm({
               className={inputClass}
               value={formData.county}
               onChange={(event) => updateField("county", event.target.value)}
-              placeholder="New York County"
+              placeholder="Enter county"
             />
           </Field>
           <Field label="Postal code" error={fieldErrors.postalCode}>
@@ -2774,7 +3635,7 @@ export function ProfileForm({
               value={formData.postalCode}
               onChange={(event) => updateField("postalCode", event.target.value)}
               onBlur={() => validateField("postalCode")}
-              placeholder="10001"
+              placeholder="Enter postal code"
             />
           </Field>
           <Field label="Country / region">
@@ -2782,14 +3643,14 @@ export function ProfileForm({
               className={inputClass}
               value={formData.countryRegion}
               onChange={(event) => updateField("countryRegion", event.target.value)}
-              placeholder="United States"
+              placeholder="Enter country or region"
             />
           </Field>
         </div>
       </section>
 
-      <section className={sectionClass}>
-        <h2 className="text-lg font-semibold text-ink">Education</h2>
+      <section id="profile-education" className={sectionClass}>
+        <SectionHeader title="Education" />
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           <Field label="School / university" error={fieldErrors.school}>
             <input
@@ -2798,7 +3659,7 @@ export function ProfileForm({
               value={formData.school}
               onChange={(event) => updateField("school", event.target.value)}
               onBlur={() => validateField("school")}
-              placeholder="University name"
+              placeholder="Enter school or university"
             />
           </Field>
           <SelectField
@@ -2835,7 +3696,7 @@ export function ProfileForm({
               value={formData.gpa}
               onChange={(event) => updateField("gpa", event.target.value)}
               onBlur={() => validateField("gpa")}
-              placeholder="3.75"
+              placeholder="Enter GPA if you want it listed"
             />
           </Field>
           <div className="grid grid-cols-2 gap-3">
@@ -2859,14 +3720,14 @@ export function ProfileForm({
                 className={`${inputClass} min-h-28`}
                 value={formData.relevantCoursework}
                 onChange={(event) => updateField("relevantCoursework", event.target.value)}
-                placeholder="Algorithms, Database Systems, Corporate Finance"
+                placeholder="Add relevant coursework if it helps your applications"
               />
             </Field>
           </div>
         </div>
       </section>
 
-      <section className={sectionClass}>
+      <section id="profile-work-history" className={sectionClass}>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-ink">Work history</h2>
@@ -2880,30 +3741,33 @@ export function ProfileForm({
         </div>
         <div className="mt-5 space-y-4">
           {formData.experienceEntries.length === 0 ? (
-            <div className="rounded-3xl border border-dashed border-line bg-slate-50 p-5 text-sm text-slate-600">
+            <div className={emptyStateClass}>
               No work history added yet. Upload a text-based resume or add entries manually.
             </div>
           ) : (
             formData.experienceEntries.map((entry, index) => (
-              <div key={entry.id} className="rounded-3xl border border-line bg-slate-50/70 p-5">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                  <div>
+              <div key={entry.id} className={entryCardClass}>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-2">
                     <h3 className="font-semibold text-ink">Experience {index + 1}</h3>
-                    <p className="text-sm text-slate-500">{durationLabel(entry)}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <span className={subtleTagClass}>{durationLabel(entry)}</span>
+                      {entry.company ? <span className={subtleTagClass}>{entry.company}</span> : null}
+                    </div>
                   </div>
-                  <button type="button" onClick={() => removeExperience(entry.id)} className="text-sm font-semibold text-slate-500 hover:text-red-600">
+                  <button type="button" onClick={() => removeExperience(entry.id)} className="inline-flex items-center rounded-full border border-line bg-white px-3 py-1.5 text-sm font-semibold text-slate-600 transition hover:border-red-200 hover:text-red-600 sm:mt-1">
                     Remove
                   </button>
                 </div>
                 <div className="mt-4 grid gap-4 md:grid-cols-2">
                   <Field label="Job title">
-                    <input className={inputClass} value={entry.jobTitle} onChange={(event) => updateExperience(entry.id, { jobTitle: event.target.value })} placeholder="Software Engineer Intern" />
+                    <input className={inputClass} value={entry.jobTitle} onChange={(event) => updateExperience(entry.id, { jobTitle: event.target.value })} placeholder="Enter role title" />
                   </Field>
                   <Field label="Company">
-                    <input className={inputClass} value={entry.company} onChange={(event) => updateExperience(entry.id, { company: event.target.value })} placeholder="Company name" />
+                    <input className={inputClass} value={entry.company} onChange={(event) => updateExperience(entry.id, { company: event.target.value })} placeholder="Enter employer or organization" />
                   </Field>
                   <Field label="Location">
-                    <input className={inputClass} value={entry.location} onChange={(event) => updateExperience(entry.id, { location: event.target.value })} placeholder="City, State or Remote" />
+                    <input className={inputClass} value={entry.location} onChange={(event) => updateExperience(entry.id, { location: event.target.value })} placeholder="Enter city, state, or remote" />
                   </Field>
                   <SelectField label="Employment type" value={entry.employmentType} options={employmentTypeOptions} placeholder="Select type" onChange={(value) => updateExperience(entry.id, { employmentType: value })} />
                   <SelectField
@@ -2929,7 +3793,7 @@ export function ProfileForm({
                   </div>
                   <div className="md:col-span-2">
                     <Field label="Bullet points / responsibilities">
-                      <textarea className={`${inputClass} min-h-28`} value={entry.bulletPoints} onChange={(event) => updateExperience(entry.id, { bulletPoints: event.target.value })} placeholder="Describe responsibilities, impact, or resume bullets." />
+                      <textarea className={`${inputClass} min-h-32 resize-y`} value={entry.bulletPoints} onChange={(event) => updateExperience(entry.id, { bulletPoints: event.target.value })} placeholder="Add responsibilities, impact, or resume bullets" />
                     </Field>
                   </div>
                 </div>
@@ -2939,29 +3803,36 @@ export function ProfileForm({
         </div>
       </section>
 
-      <section className={sectionClass}>
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold text-ink">Skills and job targeting</h2>
-          <p className="text-sm text-slate-600">
-            Role areas adapt to your selected major, while links, languages, skills, and certifications stay editable for applications.
-          </p>
-        </div>
+      <section id="profile-skills-targeting" className={sectionClass}>
+        <SectionHeader
+          title="Skills and job targeting"
+          description="Role areas adapt to your selected major, while links, languages, skills, and certifications stay editable for applications."
+        />
         <div className="mt-5 space-y-6">
           <div className="space-y-5">
-            <MultiSelectDropdown
-              label="Role areas"
-              options={roleAreaOptions}
-              selected={formData.roleAreas}
-              onChange={(value) => setFormData((current) => ({ ...current, roleAreas: value }))}
-              helperText={`Options are tailored to ${formData.major || "your selected field of study"}.`}
-            />
-            <MultiSelectDropdown
-              label="Languages"
-              options={languageOptions}
-              selected={formData.languages}
-              onChange={updateLanguageSelection}
-              helperText="Choose one or more languages, or select None."
-            />
+            <div className="rounded-3xl border border-line bg-slate-50/60 p-4">
+              <MultiSelectDropdown
+                label="Role areas"
+                options={roleAreaOptions}
+                selected={formData.roleAreas}
+                onChange={(value) => setFormData((current) => ({ ...current, roleAreas: value }))}
+                helperText={`Options are tailored to ${formData.major || "your selected field of study"}.`}
+              />
+            </div>
+            <div className="rounded-3xl border border-line bg-slate-50/60 p-4">
+              <MultiSelectDropdown
+                label="Languages"
+                options={languageOptions}
+                selected={formData.languages}
+                onChange={updateLanguageSelection}
+                helperText="Choose spoken languages only. Leave this blank if your resume does not list them."
+              />
+              {formData.languageEntries.length === 0 ? (
+                <p className="mt-3 text-sm text-slate-500">
+                  No spoken languages selected yet.
+                </p>
+              ) : null}
+            </div>
             {formData.languageEntries.length > 0 ? (
               <div className="grid gap-4 md:grid-cols-2">
                 {formData.languageEntries.map((entry) => (
@@ -2981,10 +3852,10 @@ export function ProfileForm({
           <div className="grid gap-4 md:grid-cols-2">
             <Field label="Core skills">
               <textarea
-                className={`${inputClass} min-h-28`}
+                className={`${inputClass} min-h-32 resize-y`}
                 value={formData.skills}
                 onChange={(event) => updateField("skills", event.target.value)}
-                placeholder="Python, SQL, React"
+                placeholder="Add technical skills, tools, or frameworks"
               />
             </Field>
           </div>
@@ -3006,41 +3877,44 @@ export function ProfileForm({
               </button>
             </div>
             {formData.projectEntries.length === 0 ? (
-              <div className="rounded-3xl border border-dashed border-line bg-slate-50 p-5 text-sm text-slate-600">
+              <div className={emptyStateClass}>
                 No projects added yet.
               </div>
             ) : (
               <div className="space-y-4">
                 {formData.projectEntries.map((entry, index) => (
-                  <div key={entry.id} className="rounded-3xl border border-line bg-slate-50/70 p-5">
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                      <div>
+                  <div key={entry.id} className={entryCardClass}>
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="space-y-2">
                         <h3 className="font-semibold text-ink">Project {index + 1}</h3>
-                        <p className="text-sm text-slate-500">{durationLabel(entry)}</p>
+                        <div className="flex flex-wrap gap-2">
+                          <span className={subtleTagClass}>{durationLabel(entry)}</span>
+                          {entry.techStack ? <span className={subtleTagClass}>{entry.techStack}</span> : null}
+                        </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => removeProject(entry.id)}
-                        className="text-sm font-semibold text-slate-500 hover:text-red-600"
+                        className="inline-flex items-center rounded-full border border-line bg-white px-3 py-1.5 text-sm font-semibold text-slate-600 transition hover:border-red-200 hover:text-red-600 sm:mt-1"
                       >
                         Remove
                       </button>
                     </div>
                     <div className="mt-4 grid gap-4 md:grid-cols-2">
                       <Field label="Project name">
-                        <input className={inputClass} value={entry.projectName} onChange={(event) => updateProject(entry.id, { projectName: event.target.value })} placeholder="Campus Shuttle App" />
+                        <input className={inputClass} value={entry.projectName} onChange={(event) => updateProject(entry.id, { projectName: event.target.value })} placeholder="Enter project name" />
                       </Field>
                       <Field label="Role">
-                        <input className={inputClass} value={entry.role} onChange={(event) => updateProject(entry.id, { role: event.target.value })} placeholder="Lead developer" />
+                        <input className={inputClass} value={entry.role} onChange={(event) => updateProject(entry.id, { role: event.target.value })} placeholder="Enter your role" />
                       </Field>
                       <Field label="Tech stack">
-                        <input className={inputClass} value={entry.techStack} onChange={(event) => updateProject(entry.id, { techStack: event.target.value })} placeholder="Next.js, TypeScript, Supabase" />
+                        <input className={inputClass} value={entry.techStack} onChange={(event) => updateProject(entry.id, { techStack: event.target.value })} placeholder="Add technologies used" />
                       </Field>
                       <Field label="GitHub URL">
-                        <input className={inputClass} value={entry.githubUrl} onChange={(event) => updateProject(entry.id, { githubUrl: event.target.value })} placeholder="https://github.com/..." />
+                        <input className={inputClass} value={entry.githubUrl} onChange={(event) => updateProject(entry.id, { githubUrl: event.target.value })} placeholder="Add GitHub project URL" />
                       </Field>
                       <Field label="Demo URL">
-                        <input className={inputClass} value={entry.demoUrl} onChange={(event) => updateProject(entry.id, { demoUrl: event.target.value })} placeholder="https://demo.example.com" />
+                        <input className={inputClass} value={entry.demoUrl} onChange={(event) => updateProject(entry.id, { demoUrl: event.target.value })} placeholder="Add demo or live site URL" />
                       </Field>
                       <div className="grid grid-cols-2 gap-3">
                         <MonthField label="Start month" value={entry.startMonth} onChange={(value) => updateProject(entry.id, { startMonth: value })} />
@@ -3058,7 +3932,7 @@ export function ProfileForm({
                       </div>
                       <div className="md:col-span-2">
                         <Field label="Bullet points / project summary">
-                          <textarea className={`${inputClass} min-h-28`} value={entry.bulletPoints} onChange={(event) => updateProject(entry.id, { bulletPoints: event.target.value })} placeholder="Describe what you built, your role, and the outcome." />
+                          <textarea className={`${inputClass} min-h-32 resize-y`} value={entry.bulletPoints} onChange={(event) => updateProject(entry.id, { bulletPoints: event.target.value })} placeholder="Summarize what you built, your role, and the outcome" />
                         </Field>
                       </div>
                     </div>
@@ -3075,15 +3949,20 @@ export function ProfileForm({
                 <p className="mt-1 text-sm text-slate-600">Add the public links commonly requested on applications.</p>
               </div>
             </div>
+            {!formData.linkedinUrl && !formData.portfolioUrl && !formData.githubUrl ? (
+              <div className={emptyStateClass}>
+                No professional links added yet.
+              </div>
+            ) : null}
             <div className="grid gap-4 md:grid-cols-3">
               <Field label="LinkedIn URL">
-                <input className={inputClass} value={formData.linkedinUrl} onChange={(event) => updateField("linkedinUrl", event.target.value)} placeholder="https://linkedin.com/in/..." />
+                <input className={inputClass} value={formData.linkedinUrl} onChange={(event) => updateField("linkedinUrl", event.target.value)} placeholder="Add LinkedIn profile URL" />
               </Field>
               <Field label="Portfolio / website">
-                <input className={inputClass} value={formData.portfolioUrl} onChange={(event) => updateField("portfolioUrl", event.target.value)} placeholder="https://your-site.com" />
+                <input className={inputClass} value={formData.portfolioUrl} onChange={(event) => updateField("portfolioUrl", event.target.value)} placeholder="Add portfolio or website URL" />
               </Field>
               <Field label="GitHub URL">
-                <input className={inputClass} value={formData.githubUrl} onChange={(event) => updateField("githubUrl", event.target.value)} placeholder="https://github.com/..." />
+                <input className={inputClass} value={formData.githubUrl} onChange={(event) => updateField("githubUrl", event.target.value)} placeholder="Add GitHub profile URL" />
               </Field>
             </div>
           </div>
@@ -3105,21 +3984,24 @@ export function ProfileForm({
               </button>
             </div>
             {formData.certificationEntries.length === 0 ? (
-              <div className="rounded-3xl border border-dashed border-line bg-slate-50 p-5 text-sm text-slate-600">
+              <div className={emptyStateClass}>
                 No certifications added yet.
               </div>
             ) : (
               <div className="space-y-4">
                 {formData.certificationEntries.map((entry, index) => (
-                  <div key={entry.id} className="rounded-3xl border border-line bg-slate-50/70 p-5">
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                      <div>
+                  <div key={entry.id} className={entryCardClass}>
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="space-y-2">
                         <h3 className="font-semibold text-ink">Certification {index + 1}</h3>
+                        <div className="flex flex-wrap gap-2">
+                          {entry.certificationName ? <span className={subtleTagClass}>{entry.certificationName}</span> : null}
+                        </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => removeCertification(entry.id)}
-                        className="text-sm font-semibold text-slate-500 hover:text-red-600"
+                        className="inline-flex items-center rounded-full border border-line bg-white px-3 py-1.5 text-sm font-semibold text-slate-600 transition hover:border-red-200 hover:text-red-600 sm:mt-1"
                       >
                         Remove
                       </button>
@@ -3130,7 +4012,7 @@ export function ProfileForm({
                           className={inputClass}
                           value={entry.certificationName}
                           onChange={(event) => updateCertification(entry.id, { certificationName: event.target.value })}
-                          placeholder="AWS Certified Cloud Practitioner"
+                          placeholder="Enter certification name"
                         />
                       </Field>
                       <Field label="Certificate number">
@@ -3138,7 +4020,7 @@ export function ProfileForm({
                           className={inputClass}
                           value={entry.certificateNumber}
                           onChange={(event) => updateCertification(entry.id, { certificateNumber: event.target.value })}
-                          placeholder="ABC-123456"
+                          placeholder="Enter certificate number"
                         />
                       </Field>
                       <div className="grid grid-cols-2 gap-3">
@@ -3202,13 +4084,11 @@ export function ProfileForm({
         </div>
       </section>
 
-      <section className={sectionClass}>
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold text-ink">Work eligibility and preferences</h2>
-          <p className="text-sm text-slate-600">
-            Keep your application constraints and target preferences organized in one place.
-          </p>
-        </div>
+      <section id="profile-work-eligibility" className={sectionClass}>
+        <SectionHeader
+          title="Work eligibility and preferences"
+          description="Keep your application constraints and target preferences organized in one place."
+        />
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           <SelectField
             label="Are you authorized to work in the US?"
@@ -3250,37 +4130,19 @@ export function ProfileForm({
             error={fieldErrors.workStyle}
             inputRef={(node) => setFieldRef("workStyle", node)}
           />
-          <div className="space-y-3 rounded-2xl border border-line/70 bg-slate-50/70 p-4 md:col-span-2">
+          <div className="space-y-4 rounded-2xl border border-line/70 bg-slate-50/70 p-4 md:col-span-2">
             <Field label="Earliest start date" error={fieldErrors.earliestStartDate}>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <MonthField
                   label="Start month"
-                  value={splitStoredDateValue(formData.earliestStartDate).month}
-                  onChange={(value) =>
-                    updateField(
-                      "earliestStartDate",
-                      composeStoredDateValue(
-                        value,
-                        splitStoredDateValue(formData.earliestStartDate).day,
-                        splitStoredDateValue(formData.earliestStartDate).year,
-                      ),
-                    )
-                  }
+                  value={earliestStartDateDraft.month}
+                  onChange={(value) => updateEarliestStartDateDraft({ month: value })}
                 />
                 <Field label="Start day">
                   <select
                     className={`${inputClass} ${fieldErrors.earliestStartDate ? "border-red-500 focus:border-red-500 focus:ring-red-100" : ""}`}
-                    value={splitStoredDateValue(formData.earliestStartDate).day}
-                    onChange={(event) =>
-                      updateField(
-                        "earliestStartDate",
-                        composeStoredDateValue(
-                          splitStoredDateValue(formData.earliestStartDate).month,
-                          event.target.value,
-                          splitStoredDateValue(formData.earliestStartDate).year,
-                        ),
-                      )
-                    }
+                    value={earliestStartDateDraft.day}
+                    onChange={(event) => updateEarliestStartDateDraft({ day: event.target.value })}
                     onBlur={() => validateField("earliestStartDate")}
                   >
                     <option value="">Day</option>
@@ -3293,25 +4155,19 @@ export function ProfileForm({
                 </Field>
                 <YearField
                   label="Start year"
-                  value={splitStoredDateValue(formData.earliestStartDate).year}
-                  onChange={(value) =>
-                    updateField(
-                      "earliestStartDate",
-                      composeStoredDateValue(
-                        splitStoredDateValue(formData.earliestStartDate).month,
-                        splitStoredDateValue(formData.earliestStartDate).day,
-                        value,
-                      ),
-                    )
-                  }
+                  value={earliestStartDateDraft.year}
+                  onChange={(value) => updateEarliestStartDateDraft({ year: value })}
                   onBlur={() => validateField("earliestStartDate")}
                   error={fieldErrors.earliestStartDate}
                   inputRef={(node) => setFieldRef("earliestStartDate", node)}
                 />
               </div>
             </Field>
-            <div className="grid gap-4 md:grid-cols-2">
-              <Field label="Please provide the starting point of your target compensation range." error={fieldErrors.targetCompensationStart}>
+            <Field
+              label="Minimum pay expected"
+              error={fieldErrors.targetCompensationStart ?? fieldErrors.targetCompensationUnit}
+            >
+              <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_12rem]">
                 <input
                   ref={(node) => setFieldRef("targetCompensationStart", node)}
                   inputMode="numeric"
@@ -3319,21 +4175,25 @@ export function ProfileForm({
                   value={formData.targetCompensationStart}
                   onChange={(event) => updateField("targetCompensationStart", event.target.value)}
                   onBlur={() => validateField("targetCompensationStart")}
-                  placeholder="70000"
+                  placeholder="Enter amount"
                 />
-              </Field>
-              <Field label="Please provide the top amount of your target compensation range." error={fieldErrors.targetCompensationTop}>
-                <input
-                  ref={(node) => setFieldRef("targetCompensationTop", node)}
-                  inputMode="numeric"
-                  className={`${inputClass} ${fieldErrors.targetCompensationTop ? "border-red-500 focus:border-red-500 focus:ring-red-100" : ""}`}
-                  value={formData.targetCompensationTop}
-                  onChange={(event) => updateField("targetCompensationTop", event.target.value)}
-                  onBlur={() => validateField("targetCompensationTop")}
-                  placeholder="95000"
-                />
-              </Field>
-            </div>
+                <select
+                  ref={(node) => setFieldRef("targetCompensationUnit", node)}
+                  className={`${inputClass} ${fieldErrors.targetCompensationUnit ? "border-red-500 focus:border-red-500 focus:ring-red-100" : ""}`}
+                  value={formData.targetCompensationUnit}
+                  onChange={(event) => updateField("targetCompensationUnit", event.target.value)}
+                  onBlur={() => validateField("targetCompensationUnit")}
+                >
+                  <option value="">Select unit</option>
+                  {compensationUnitOptions.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="text-xs text-slate-500">Share the lowest pay you would realistically expect for this role.</p>
+            </Field>
           </div>
           <Field label="Available hours per week">
             <input
@@ -3341,7 +4201,7 @@ export function ProfileForm({
               className={inputClass}
               value={formData.availableHoursPerWeek}
               onChange={(event) => updateField("availableHoursPerWeek", event.target.value)}
-              placeholder="40"
+              placeholder="Enter hours per week"
             />
           </Field>
           <SelectField
@@ -3363,8 +4223,28 @@ export function ProfileForm({
             value={formData.noticePeriod}
             options={noticePeriodOptions}
             placeholder="Select notice period"
-            onChange={(value) => updateField("noticePeriod", value)}
+            onChange={(value) => {
+              updateField("noticePeriod", value);
+
+              if (value !== "Other") {
+                setFieldErrors((current) => ({
+                  ...current,
+                  noticePeriodCustom: undefined,
+                }));
+              }
+            }}
           />
+          {formData.noticePeriod === "Other" ? (
+            <Field label="Custom notice period" error={fieldErrors.noticePeriodCustom}>
+              <input
+                className={`${inputClass} ${fieldErrors.noticePeriodCustom ? "border-red-500 focus:border-red-500 focus:ring-red-100" : ""}`}
+                value={formData.noticePeriodCustom}
+                onChange={(event) => updateField("noticePeriodCustom", event.target.value)}
+                onBlur={() => validateField("noticePeriodCustom")}
+                placeholder="Enter custom notice period"
+              />
+            </Field>
+          ) : null}
           <Field label="Preferred state" error={fieldErrors.preferredState}>
             <input
               ref={(node) => setFieldRef("preferredState", node)}
@@ -3372,7 +4252,7 @@ export function ProfileForm({
               value={formData.preferredState}
               onChange={(event) => updateField("preferredState", event.target.value)}
               onBlur={() => validateField("preferredState")}
-              placeholder="New York"
+              placeholder="Enter preferred state"
             />
           </Field>
           <Field label="Preferred city" error={fieldErrors.preferredCity}>
@@ -3382,7 +4262,7 @@ export function ProfileForm({
               value={formData.preferredCity}
               onChange={(event) => updateField("preferredCity", event.target.value)}
               onBlur={() => validateField("preferredCity")}
-              placeholder="New York City"
+              placeholder="Enter preferred city"
             />
           </Field>
           <div className="md:col-span-2">
@@ -3396,13 +4276,11 @@ export function ProfileForm({
         </div>
       </section>
 
-      <section className={sectionClass}>
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold text-ink">Voluntary Self-Identification</h2>
-          <p className="text-sm text-slate-600">
-            Share self-identification details here if you want them available on your profile.
-          </p>
-        </div>
+      <section id="profile-self-identification" className={`${sectionClass} border-line/70 bg-slate-50/45`}>
+        <SectionHeader
+          title="Voluntary Self-Identification"
+          description="Share self-identification details here if you want them available on your profile."
+        />
         <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <SelectField
             label="Gender"
@@ -3428,13 +4306,11 @@ export function ProfileForm({
         </div>
       </section>
 
-      <section className={sectionClass}>
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold text-ink">Voluntary Self-Identification of Disability</h2>
-          <p className="text-sm text-slate-600">
-            Use this section if you want disability self-identification details saved with your profile.
-          </p>
-        </div>
+      <section id="profile-disability-self-identification" className={`${sectionClass} border-line/70 bg-slate-50/45`}>
+        <SectionHeader
+          title="Voluntary Self-Identification of Disability"
+          description="Use this section if you want disability self-identification details saved with your profile."
+        />
         <div className="mt-5 grid gap-4 md:max-w-md">
           <SelectField
             label="Disability status"
@@ -3446,14 +4322,13 @@ export function ProfileForm({
         </div>
       </section>
 
-      <section className={sectionClass}>
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold text-ink">Application automation</h2>
-          <p className="text-sm text-slate-600">
-            Choose whether JobPilot should generate supporting application content for you.
-          </p>
-        </div>
-        <div className="mt-5 grid gap-4 md:grid-cols-2">
+      <section id="profile-application-automation" className={sectionClass}>
+        <SectionHeader
+          title="Application automation"
+          description="Choose whether JobPilot should generate supporting application content for you."
+        />
+        <div className="mt-5 rounded-3xl border border-line bg-slate-50/70 p-4">
+          <div className="grid gap-4 md:grid-cols-2">
           <SelectField
             label="Automatically generate answers for application questions"
             value={formData.automaticallyGenerateAnswers}
@@ -3468,16 +4343,15 @@ export function ProfileForm({
             placeholder="Select an option"
             onChange={(value) => updateField("automaticallyGenerateCoverLetter", value)}
           />
+          </div>
         </div>
       </section>
 
       <section className="rounded-[2rem] border border-red-200/80 bg-red-50/70 p-5 shadow-[0_12px_36px_rgba(127,29,29,0.06)] sm:p-6">
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold text-red-900">Clear profile</h2>
-          <p className="text-sm text-red-800/80">
-            Clear your entire profile and restore it to an empty state. This removes saved profile details, preferences, and uploaded Profile documents, but it does not delete your account.
-          </p>
-        </div>
+        <SectionHeader
+          title="Clear profile"
+          description="Clear your entire profile and restore it to an empty state. This removes saved profile details, preferences, and uploaded Profile documents, but it does not delete your account."
+        />
 
         {!isConfirmingClear ? (
           <div className="mt-5">
@@ -3520,17 +4394,34 @@ export function ProfileForm({
         )}
       </section>
 
-      <div className="flex flex-col gap-3 rounded-3xl border border-line bg-white/90 p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm text-slate-600">
-          Resume extraction is a draft helper. Save after you review the fields you want JobPilot to use.
-        </p>
-        <button
-          type="submit"
-          disabled={isSaving || isUploading}
-          className="rounded-2xl bg-accent px-5 py-3 text-sm font-semibold text-white transition hover:bg-accent/90 disabled:opacity-60"
-        >
-          {isSaving ? "Saving..." : "Save profile"}
-        </button>
+      <div className="sticky bottom-4 z-10 flex flex-col gap-3 rounded-3xl border border-line bg-white/95 p-5 shadow-lg backdrop-blur sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <p className="text-sm font-semibold text-ink">Review and save your latest changes</p>
+          <p className="text-sm text-slate-600">
+            Save progress anytime. Once all required fields are complete, you can also save a full profile version to restore later.
+          </p>
+          {message ? <InlineMessage tone="neutral">{message}</InlineMessage> : null}
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => void handleSaveProgress()}
+            disabled={isSaving || isUploading}
+            className="rounded-2xl border border-line bg-white px-5 py-3 text-sm font-semibold text-ink transition hover:border-accent/40 hover:bg-slate-50 disabled:opacity-60"
+          >
+            {isSaving ? "Saving..." : "Save progress"}
+          </button>
+          {profileReadyForApplications ? (
+            <button
+              type="button"
+              onClick={() => void handleSaveCompleteProfile()}
+              disabled={isSaving || isUploading}
+              className="rounded-2xl bg-accent px-5 py-3 text-sm font-semibold text-white transition hover:bg-accent/90 disabled:opacity-60"
+            >
+              {isSaving ? "Saving..." : "Save complete profile"}
+            </button>
+          ) : null}
+        </div>
       </div>
     </form>
   );

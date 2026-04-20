@@ -66,6 +66,14 @@ export type AiAutofillMeta = {
   extractionTimestamp?: string;
 };
 
+export type SavedProfileVersion = {
+  id: string;
+  name: string;
+  savedAt: string;
+  kind: "progress" | "complete";
+  snapshot: Record<string, unknown>;
+};
+
 export type ApplicationProfileDetails = {
   legalFirstName?: string;
   middleName?: string;
@@ -103,6 +111,7 @@ export type ApplicationProfileDetails = {
   workStyle?: string;
   earliestStartDate?: string;
   targetCompensationStart?: string;
+  targetCompensationUnit?: string;
   targetCompensationTop?: string;
   availabilityType?: string;
   availableSeasons?: string[];
@@ -110,6 +119,7 @@ export type ApplicationProfileDetails = {
   willingToRelocate?: string;
   willingToTravel?: string;
   noticePeriod?: string;
+  noticePeriodCustom?: string;
   preferredState?: string;
   preferredCity?: string;
   preferredJobMarkets?: string[];
@@ -129,6 +139,7 @@ export type ApplicationProfileDetails = {
   certifications?: string;
   referencesNote?: string;
   professionalSummary?: string;
+  savedVersions?: SavedProfileVersion[];
   aiAutofillMeta?: AiAutofillMeta;
 };
 
@@ -236,6 +247,7 @@ export type GreenhouseJobDetail = GreenhouseJobSummary & {
   }>;
   questions: GreenhouseJobQuestion[];
   locationQuestions: GreenhouseJobQuestion[];
+  demographicQuestions: GreenhouseJobQuestion[];
 };
 
 export type GreenhouseJobsResult = {
@@ -283,7 +295,11 @@ export type DraftApplyFieldGroup =
   | "eligibility"
   | "custom";
 
-export type DraftApplyAnswerSource = "profile" | "resume" | "preferences" | "ai" | "unfilled";
+export type DraftApplyAnswerSource =
+  | "exact_profile_match"
+  | "similar_profile_match"
+  | "ai_generated"
+  | "blank";
 
 export type DraftApplyConfidence = "high" | "medium" | "low";
 
@@ -309,7 +325,8 @@ export type DraftApplyDocuments = {
   };
   coverLetter: {
     available: boolean;
-    content: string;
+    fileName: string | null;
+    reference: string | null;
   };
 };
 
@@ -437,6 +454,17 @@ export type JobsFilters = {
 
 export type JobsFilterDefaults = JobsFilters & {
   profileFieldsUsed: string[];
+};
+
+export type JobsFilterStage = "major" | "state" | "workMode" | "jobType";
+
+export type JobsFilterDiagnostics = {
+  rawFetchedCount: number;
+  afterMajorCount: number;
+  afterStateCount: number;
+  afterWorkModeCount: number;
+  afterJobTypeCount: number;
+  firstZeroStage: JobsFilterStage | null;
 };
 
 export type RankedJob<TJob> = {
