@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import type {
   AiApplicationDraft,
@@ -24,6 +24,48 @@ const aiRequestCache = new Map<string, Promise<unknown>>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isUsefulSummaryText(value: string | null | undefined) {
+  const normalizedValue = value?.trim().toLowerCase();
+
+  if (!normalizedValue) {
+    return false;
+  }
+
+  return !(
+    normalizedValue.includes("summarization is unavailable") ||
+    normalizedValue.includes("ai summary is unavailable")
+  );
+}
+
+function CompactSummaryCard({
+  title,
+  children,
+  className = "",
+}: {
+  title: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`self-start rounded-xl border border-line bg-slate-50 px-3 py-1.5 ${className}`}>
+      <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">
+        {title}
+      </p>
+      <div className="mt-0.5 text-sm leading-5 text-slate-700">{children}</div>
+    </div>
+  );
+}
+
+function CompactSummaryList({ items }: { items: string[] }) {
+  return (
+    <ul className="space-y-0.5">
+      {items.map((item) => (
+        <li key={item}>• {item}</li>
+      ))}
+    </ul>
+  );
 }
 
 async function postJson<T>(url: string, body: string) {
@@ -294,78 +336,89 @@ export function GreenhouseAiJobSummaryPanel({
   }
 
   const summary = state.data;
+  const hasFitScore = summary.fitScore > 0;
+  const hasUsefulMatchReason = isUsefulSummaryText(summary.matchReason);
+  const hasCompactGridContent =
+    Boolean(summary.salary) ||
+    Boolean(summary.location) ||
+    summary.topRequirements.length > 0 ||
+    summary.applicationRequirements.length > 0 ||
+    summary.writingRequirements.length > 0 ||
+    summary.documentRequirements.length > 0 ||
+    summary.responsibilities.length > 0;
+  const hasRiskGridContent = summary.frictionPoints.length > 0 || summary.redFlags.length > 0;
 
   return (
-    <div className="rounded-2xl border border-teal-200 bg-white p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="rounded-2xl border border-teal-200 bg-white p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-semibold text-ink">AI summary</p>
-        <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-700">
-          Fit score {summary.fitScore}
-        </span>
+        {hasFitScore ? (
+          <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-700">
+            Fit score {summary.fitScore}
+          </span>
+        ) : null}
       </div>
 
-      <p className="mt-3 text-sm leading-6 text-slate-700">{summary.summary}</p>
+      {isUsefulSummaryText(summary.summary) ? (
+        <p className="mt-2 text-sm leading-5 text-slate-700">{summary.summary}</p>
+      ) : null}
 
-      <div className="mt-4 grid gap-3 md:grid-cols-2">
+      {hasCompactGridContent ? (
+        <div className="mt-3 grid items-start gap-2 md:grid-cols-2">
         {summary.salary ? (
-          <div className="rounded-2xl border border-line bg-slate-50 p-3">
-            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Salary</p>
-            <p className="mt-1 text-sm leading-6 text-slate-700">{summary.salary}</p>
-          </div>
+          <CompactSummaryCard title="Salary">{summary.salary}</CompactSummaryCard>
         ) : null}
         {summary.location ? (
-          <div className="rounded-2xl border border-line bg-slate-50 p-3">
-            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Location</p>
-            <p className="mt-1 text-sm leading-6 text-slate-700">{summary.location}</p>
-          </div>
+          <CompactSummaryCard title="Location">{summary.location}</CompactSummaryCard>
         ) : null}
-      </div>
-
-      <div className="mt-4 grid gap-3 md:grid-cols-2">
-        <div className="rounded-2xl border border-line bg-slate-50 p-3">
-          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Top requirements</p>
-          {summary.topRequirements.length === 0 ? (
-            <p className="mt-1 text-sm text-slate-500">No standout requirements were identified.</p>
-          ) : (
-            <ul className="mt-2 space-y-2 text-sm leading-6 text-slate-700">
-              {summary.topRequirements.map((item) => (
-                <li key={item}>• {item}</li>
-              ))}
-            </ul>
-          )}
+        {summary.topRequirements.length > 0 ? (
+          <CompactSummaryCard title="Top requirements">
+            <CompactSummaryList items={summary.topRequirements} />
+          </CompactSummaryCard>
+        ) : null}
+        {summary.applicationRequirements.length > 0 ? (
+          <CompactSummaryCard title="Application requirements">
+            <CompactSummaryList items={summary.applicationRequirements} />
+          </CompactSummaryCard>
+        ) : null}
+        {summary.writingRequirements.length > 0 ? (
+          <CompactSummaryCard title="Writing requirements">
+            <CompactSummaryList items={summary.writingRequirements} />
+          </CompactSummaryCard>
+        ) : null}
+        {summary.documentRequirements.length > 0 ? (
+          <CompactSummaryCard title="Document requirements">
+            <CompactSummaryList items={summary.documentRequirements} />
+          </CompactSummaryCard>
+        ) : null}
+        {summary.responsibilities.length > 0 ? (
+          <CompactSummaryCard title="Responsibilities">
+            <CompactSummaryList items={summary.responsibilities} />
+          </CompactSummaryCard>
+        ) : null}
         </div>
+      ) : null}
 
-        <div className="rounded-2xl border border-line bg-slate-50 p-3">
-          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Responsibilities</p>
-          {summary.responsibilities.length === 0 ? (
-            <p className="mt-1 text-sm text-slate-500">No key responsibilities were identified.</p>
-          ) : (
-            <ul className="mt-2 space-y-2 text-sm leading-6 text-slate-700">
-              {summary.responsibilities.map((item) => (
-                <li key={item}>• {item}</li>
-              ))}
-            </ul>
-          )}
+      {hasUsefulMatchReason ? (
+        <CompactSummaryCard title="Match reason" className="mt-3">
+          {summary.matchReason}
+        </CompactSummaryCard>
+      ) : null}
+
+      {hasRiskGridContent ? (
+        <div className="mt-3 grid items-start gap-2 md:grid-cols-2">
+          {summary.frictionPoints.length > 0 ? (
+            <CompactSummaryCard title="Friction points">
+              <CompactSummaryList items={summary.frictionPoints} />
+            </CompactSummaryCard>
+          ) : null}
+          {summary.redFlags.length > 0 ? (
+            <CompactSummaryCard title="Red flags">
+              <CompactSummaryList items={summary.redFlags} />
+            </CompactSummaryCard>
+          ) : null}
         </div>
-      </div>
-
-      <div className="mt-4 rounded-2xl border border-line bg-slate-50 p-3">
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Match reason</p>
-        <p className="mt-1 text-sm leading-6 text-slate-700">{summary.matchReason}</p>
-      </div>
-
-      <div className="mt-4 rounded-2xl border border-line bg-slate-50 p-3">
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Red flags</p>
-        {summary.redFlags.length === 0 ? (
-          <p className="mt-1 text-sm text-slate-500">No major red flags were identified.</p>
-        ) : (
-          <ul className="mt-2 space-y-2 text-sm leading-6 text-slate-700">
-            {summary.redFlags.map((item) => (
-              <li key={item}>• {item}</li>
-            ))}
-          </ul>
-        )}
-      </div>
+      ) : null}
     </div>
   );
 }

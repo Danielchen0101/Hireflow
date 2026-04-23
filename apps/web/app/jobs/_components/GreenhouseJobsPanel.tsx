@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { getJobMajorLabel } from "@/lib/job-major-classifier";
 import type {
   DraftApplyField,
@@ -7,7 +8,6 @@ import type {
   GreenhouseJobsResult,
   GreenhouseJobSummary,
   JobsFilterDiagnostics,
-  GreenhouseSubmitResult,
   RankedJob,
 } from "@/lib/types";
 import {
@@ -26,8 +26,6 @@ type GreenhouseJobsPanelProps = {
   selectedJobDetail: GreenhouseJobDetail | null;
   draftRequested: boolean;
   applicationDraft: GreenhouseApplicationDraft | null;
-  submitRequested: boolean;
-  submitResult: GreenhouseSubmitResult | null;
   canGenerateDraft: boolean;
   draftSupportMessage?: string;
   jobs: RankedJob<GreenhouseJobSummary>[];
@@ -234,6 +232,61 @@ function getJobHighlights(job: GreenhouseJobSummary, detail: GreenhouseJobDetail
   };
 }
 
+function hasMeaningfulHighlight(value: string | null | undefined) {
+  if (!value) {
+    return false;
+  }
+
+  const normalizedValue = value.replace(/\s+/g, " ").trim();
+  return normalizedValue.length >= 24;
+}
+
+function PreviewStatCard({
+  label,
+  value,
+  helper,
+  children,
+}: {
+  label: string;
+  value?: string | number | null;
+  helper?: string | null;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="self-start rounded-xl border border-line bg-slate-50 px-3 py-2">
+      <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">{label}</p>
+      {value !== undefined && value !== null ? (
+        <p className="mt-0.5 text-xl font-semibold leading-none text-ink">{value}</p>
+      ) : null}
+      {helper ? <p className="mt-1 text-sm leading-5 text-slate-600">{helper}</p> : null}
+      {children ? <div className="mt-1">{children}</div> : null}
+    </div>
+  );
+}
+
+function DocumentPreviewLine({
+  label,
+  fileName,
+  available,
+}: {
+  label: string;
+  fileName: string | null;
+  available: boolean;
+}) {
+  return (
+    <div className="flex min-w-0 items-baseline gap-1.5">
+      <span className="shrink-0 text-sm text-slate-500">{label}:</span>
+      {available ? (
+        <span className="block min-w-0 flex-1 truncate text-sm font-semibold text-ink" title={fileName || "Available"}>
+          {fileName || "Available"}
+        </span>
+      ) : (
+        <span className="text-sm font-medium text-slate-700">Missing</span>
+      )}
+    </div>
+  );
+}
+
 function getSearchParamValue(value: SearchParamValue) {
   return Array.isArray(value) ? value[0] : value;
 }
@@ -270,8 +323,6 @@ export function GreenhouseJobsPanel({
   selectedJobDetail,
   draftRequested,
   applicationDraft,
-  submitRequested,
-  submitResult,
   canGenerateDraft,
   draftSupportMessage,
   filterDiagnostics,
@@ -388,12 +439,22 @@ export function GreenhouseJobsPanel({
               greenhouseDraft: "1",
               greenhouseSubmit: null,
             });
-            const submitHref = buildJobsHref(searchParams, {
-              greenhouseJobId: String(job.id),
-              greenhouseDraft: "1",
-              greenhouseSubmit: "1",
-            });
-
+            const readyFieldCount = applicationDraft
+              ? Math.max(
+                  applicationDraft.summary.totalFields - applicationDraft.summary.missingRequiredCount,
+                  0,
+                )
+              : 0;
+            const hasMeaningfulResponsibilities = hasMeaningfulHighlight(highlights.responsibilities);
+            const hasMeaningfulQualifications = hasMeaningfulHighlight(highlights.qualifications);
+            const hasJobHighlights =
+              Boolean(highlights.compensation) ||
+              Boolean(highlights.location) ||
+              Boolean(highlights.workMode) ||
+              Boolean(highlights.employmentType) ||
+              Boolean(highlights.sponsorship) ||
+              hasMeaningfulResponsibilities ||
+              hasMeaningfulQualifications;
             return (
               <article
                 key={job.id}
@@ -434,7 +495,7 @@ export function GreenhouseJobsPanel({
                     {renderAutoApplyButton(draftHref)}
                     <Link
                       href={detailsHref}
-                      className="rounded-2xl border border-line bg-white px-4 py-2 text-sm font-semibold text-ink"
+                      className="rounded-2xl border border-transparent bg-transparent px-3 py-2 text-sm font-medium text-slate-500 transition hover:border-line hover:bg-white hover:text-ink"
                     >
                       {isSelected ? "Hide details" : "View details"}
                     </Link>
@@ -442,8 +503,8 @@ export function GreenhouseJobsPanel({
                 </div>
 
                 {isSelected && !draftRequested ? (
-                  <div className="mt-4 space-y-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-                    <div className="space-y-2">
+                  <div className="mt-4 space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <div className="space-y-1.5">
                       <p className="text-sm font-semibold text-ink">Job details</p>
                       <div className="grid gap-2 text-sm text-slate-600 md:grid-cols-2">
                         <p>
@@ -460,213 +521,186 @@ export function GreenhouseJobsPanel({
 
                     <GreenhouseAiJobSummaryPanel job={job} detail={jobDetail} />
 
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       <p className="text-sm font-semibold text-ink">Application preview</p>
-                      <p className="text-sm text-slate-600">
-                        Preview how many application items were detected and how much can already be
-                        filled before you open Draft Apply.
-                      </p>
                       {applicationDraft ? (
-                        <div className="rounded-2xl border border-line bg-white p-4">
-                          <div className="grid gap-3 text-sm text-slate-700 md:grid-cols-2">
-                            <div className="rounded-2xl border border-line bg-slate-50 p-3">
-                              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
-                                Fields detected
+                        <div className="rounded-2xl border border-line bg-white p-3">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <p className="text-sm font-semibold text-ink">
+                                {readyFieldCount} of {applicationDraft.summary.totalFields} fields ready
                               </p>
-                              <p className="mt-1 text-sm font-semibold text-ink">
-                                {applicationDraft.summary.totalFields}
-                              </p>
-                            </div>
-                            <div className="rounded-2xl border border-line bg-slate-50 p-3">
-                              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
-                                Prefilled
-                              </p>
-                              <p className="mt-1 text-sm font-semibold text-ink">
-                                {applicationDraft.summary.prefilledFields}
+                              <p className="text-sm text-slate-600">
+                                Open Draft Apply to review remaining items and submit a cleaner application.
                               </p>
                             </div>
-                            <div className="rounded-2xl border border-line bg-slate-50 p-3">
-                              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
-                                Missing required
-                              </p>
-                              <p className="mt-1 text-sm font-semibold text-ink">
-                                {applicationDraft.summary.missingRequiredCount}
-                              </p>
-                              {applicationDraft.summary.missingRequiredFields.length > 0 ? (
-                                <p className="mt-2 text-sm leading-6 text-slate-600">
-                                  {applicationDraft.summary.missingRequiredFields.join(", ")}
-                                </p>
-                              ) : (
-                                <p className="mt-2 text-sm text-emerald-700">
-                                  Required fields were detected and prefilled where possible.
-                                </p>
-                              )}
-                            </div>
-                            <div className="rounded-2xl border border-line bg-slate-50 p-3">
-                              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
-                                Documents
-                              </p>
-                              <p className="mt-1 text-sm leading-6 text-slate-700">
-                                Resume:{" "}
-                                {applicationDraft.documents.resume.available
-                                  ? applicationDraft.documents.resume.fileName || "Available"
-                                  : "Missing"}
-                              </p>
-                              <p className="mt-1 text-sm leading-6 text-slate-700">
-                                Cover letter:{" "}
-                                {applicationDraft.documents.coverLetter.available
-                                  ? applicationDraft.documents.coverLetter.fileName || "Available"
-                                  : "Missing"}
-                              </p>
-                            </div>
+                            <Link
+                              href={draftHref}
+                              className="rounded-2xl bg-accent px-3.5 py-2 text-sm font-semibold text-white"
+                            >
+                              Open Draft Apply
+                            </Link>
+                          </div>
+                          <div className="mt-3 grid items-start gap-2 md:grid-cols-2 xl:grid-cols-4">
+                            <PreviewStatCard
+                              label="Fields detected"
+                              value={applicationDraft.summary.totalFields}
+                            />
+                            <PreviewStatCard
+                              label="Prefilled"
+                              value={applicationDraft.summary.prefilledFields}
+                            />
+                            <PreviewStatCard
+                              label="Missing required"
+                              value={applicationDraft.summary.missingRequiredCount}
+                              helper={
+                                applicationDraft.summary.missingRequiredFields.length > 0
+                                  ? `${applicationDraft.summary.missingRequiredCount} field${applicationDraft.summary.missingRequiredCount === 1 ? "" : "s"} still need answers.`
+                                  : "Required fields are covered."
+                              }
+                            />
+                            <PreviewStatCard label="Documents">
+                              <div className="space-y-1.5">
+                                <DocumentPreviewLine
+                                  label="Resume"
+                                  available={applicationDraft.documents.resume.available}
+                                  fileName={applicationDraft.documents.resume.fileName}
+                                />
+                                <DocumentPreviewLine
+                                  label="Cover letter"
+                                  available={applicationDraft.documents.coverLetter.available}
+                                  fileName={applicationDraft.documents.coverLetter.fileName}
+                                />
+                              </div>
+                            </PreviewStatCard>
                           </div>
                           {!applicationDraft.summary.usedRealQuestions ? (
-                            <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                            <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
                               {applicationDraft.summary.fallbackReason ??
                                 "The real application form could not be loaded for this role yet."}
                             </div>
                           ) : null}
                         </div>
                       ) : (
-                        <div className="rounded-2xl border border-dashed border-line bg-white p-4 text-sm text-slate-600">
+                        <div className="rounded-2xl border border-dashed border-line bg-white p-3 text-sm text-slate-600">
                           Application preview is not available until the job form can be loaded.
                         </div>
                       )}
                     </div>
 
-                    <div className="space-y-2">
-                      <p className="text-sm font-semibold text-ink">Job highlights</p>
-                      <div className="grid gap-3 md:grid-cols-2">
+                    {hasJobHighlights ? (
+                      <div className="space-y-1.5">
+                        <p className="text-sm font-semibold text-ink">Job highlights</p>
+                        <div className="grid gap-2 md:grid-cols-2">
                         {highlights.compensation ? (
-                          <div className="rounded-2xl border border-line bg-white p-3">
+                          <div className="rounded-xl border border-line bg-white px-3 py-2.5">
                             <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
                               Compensation
                             </p>
-                            <p className="mt-1 text-sm leading-6 text-slate-700">{highlights.compensation}</p>
+                            <p className="mt-1 text-sm leading-5 text-slate-700">{highlights.compensation}</p>
                           </div>
                         ) : null}
-                        <div className="rounded-2xl border border-line bg-white p-3">
+                        <div className="rounded-xl border border-line bg-white px-3 py-2.5">
                           <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
                             Location / work mode
                           </p>
-                          <p className="mt-1 text-sm leading-6 text-slate-700">
+                          <p className="mt-1 text-sm leading-5 text-slate-700">
                             {highlights.location} • {highlights.workMode}
                           </p>
                         </div>
-                        <div className="rounded-2xl border border-line bg-white p-3">
+                        <div className="rounded-xl border border-line bg-white px-3 py-2.5">
                           <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
                             Job type
                           </p>
-                          <p className="mt-1 text-sm leading-6 text-slate-700">
+                          <p className="mt-1 text-sm leading-5 text-slate-700">
                             {highlights.employmentType}
                           </p>
                         </div>
                         {highlights.sponsorship ? (
-                          <div className="rounded-2xl border border-line bg-white p-3">
+                          <div className="rounded-xl border border-line bg-white px-3 py-2.5">
                             <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
                               Sponsorship / visa
                             </p>
-                            <p className="mt-1 text-sm leading-6 text-slate-700">{highlights.sponsorship}</p>
+                            <p className="mt-1 text-sm leading-5 text-slate-700">{highlights.sponsorship}</p>
                           </div>
                         ) : null}
-                        {highlights.responsibilities ? (
-                          <div className="rounded-2xl border border-line bg-white p-3 md:col-span-2">
+                        {hasMeaningfulResponsibilities ? (
+                          <div className="rounded-xl border border-line bg-white px-3 py-2.5 md:col-span-2">
                             <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
                               Responsibilities
                             </p>
-                            <p className="mt-1 whitespace-pre-line text-sm leading-6 text-slate-700">
+                            <p className="mt-1 whitespace-pre-line text-sm leading-5 text-slate-700">
                               {highlights.responsibilities}
                             </p>
                           </div>
                         ) : null}
-                        {highlights.qualifications ? (
-                          <div className="rounded-2xl border border-line bg-white p-3 md:col-span-2">
+                        {hasMeaningfulQualifications ? (
+                          <div className="rounded-xl border border-line bg-white px-3 py-2.5 md:col-span-2">
                             <p className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
                               Requirements
                             </p>
-                            <p className="mt-1 whitespace-pre-line text-sm leading-6 text-slate-700">
+                            <p className="mt-1 whitespace-pre-line text-sm leading-5 text-slate-700">
                               {highlights.qualifications}
                             </p>
                           </div>
                         ) : null}
-                      </div>
-                    </div>
-
-                    {jobDetail?.questions.length || jobDetail?.locationQuestions.length || jobDetail?.demographicQuestions.length ? (
-                      <div className="space-y-2">
-                        <p className="text-sm font-semibold text-ink">Application questions</p>
-                        <div className="flex flex-wrap gap-2 text-xs text-slate-600">
-                          {[
-                            ...(jobDetail?.locationQuestions ?? []),
-                            ...(jobDetail?.questions ?? []),
-                            ...(jobDetail?.demographicQuestions ?? []),
-                          ].map(
-                            (question) => (
-                              <span
-                                key={`${job.id}-${question.label}-${question.fields[0]?.name ?? "field"}`}
-                                className="rounded-full border border-line px-3 py-1"
-                              >
-                                {question.required ? "Required" : "Optional"}: {question.label}
-                              </span>
-                            ),
-                          )}
                         </div>
                       </div>
                     ) : null}
 
-                    <div className="flex flex-wrap items-center gap-3">
-                      {renderAutoApplyButton(draftHref)}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                      <p>Use Draft Apply as the next review step for this application.</p>
                       {!canGenerateDraft ? (
-                        <p className="text-sm text-slate-500">
-                          {draftSupportMessage ?? "Profile data is required before a draft can be generated."}
-                        </p>
+                        <p>{draftSupportMessage ?? "Profile data is required before a draft can be generated."}</p>
                       ) : null}
-                      <p className="text-xs text-slate-500">
-                        Formal Greenhouse submission is not enabled in this phase.
-                      </p>
+                      <p>Formal Greenhouse submission is not enabled in this phase.</p>
                     </div>
                   </div>
                 ) : null}
 
                 {isSelected && draftRequested ? (
                   <div className="mt-4 space-y-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-                    <div className="space-y-2">
-                      <p className="text-sm font-semibold text-ink">Application draft</p>
-                      <p className="text-sm text-slate-600">
-                        Quick apply mode focuses on your draft package and readiness, without
-                        repeating the full job description here.
-                      </p>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold text-ink">Application draft</p>
+                        <p className="text-sm text-slate-600">
+                          Quick apply mode focuses on your editable draft and readiness, without
+                          repeating the full job description here.
+                        </p>
+                      </div>
+                      {applicationDraft ? (
+                        <span className="text-xs font-medium text-slate-500">
+                          Draft only, not submitted
+                        </span>
+                      ) : null}
                     </div>
 
                     {applicationDraft ? (
-                      <div className="rounded-2xl border border-teal-200 bg-white p-4">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <h4 className="text-base font-semibold text-ink">Draft Apply</h4>
-                          <span className="text-xs font-medium text-slate-500">
-                            Draft only, not submitted
-                          </span>
-                        </div>
-
-                        <div className="mt-4 rounded-2xl border border-line bg-slate-50 p-4">
+                      <>
+                        <div className="rounded-2xl border border-line bg-white p-4">
                           <p className="text-sm font-semibold text-ink">Readiness</p>
-                          {getMissingDraftFields(applicationDraft).length === 0 ? (
-                            <p className="mt-2 text-sm text-emerald-700">
-                              Real application fields were loaded and prefilled where backend data
-                              was available.
-                            </p>
-                          ) : (
-                            <p className="mt-2 text-sm text-amber-700">
-                              Missing fields: {getMissingDraftFields(applicationDraft).join(", ")}
-                            </p>
-                          )}
-                          <p className="mt-2 text-sm text-slate-600">
-                            Detected {applicationDraft.summary.totalFields} application items and
-                            prefilled {applicationDraft.summary.prefilledFields}.
+                          <p className="mt-2 text-sm text-slate-700">
+                            {getMissingDraftFields(applicationDraft).length === 0
+                              ? "Everything is filled, but you can still review the draft before submitting."
+                              : `${getMissingDraftFields(applicationDraft).length} fields still need your review.`}
                           </p>
+                          <p className="mt-1 text-sm text-slate-600">
+                            {applicationDraft.summary.prefilledFields} of{" "}
+                            {applicationDraft.summary.totalFields} fields prefilled.
+                          </p>
+                          {getMissingDraftFields(applicationDraft).length > 0 ? (
+                            <p className="mt-2 text-xs text-slate-500">
+                              Several required application fields still need answers before submit.
+                            </p>
+                          ) : null}
                         </div>
 
                         {applicationDraft.summary.usedRealQuestions ? (
-                          <GreenhouseDraftEditor draft={applicationDraft} jobId={job.id} />
+                          <GreenhouseDraftEditor
+                            key={`${job.id}:${applicationDraft.summary.totalFields}`}
+                            draft={applicationDraft}
+                            jobId={job.id}
+                          />
                         ) : (
                           <div className="mt-4 space-y-3">
                             <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
@@ -681,32 +715,14 @@ export function GreenhouseJobsPanel({
                           </div>
                         )}
 
-                        <div className="mt-6 space-y-3 border-t border-line pt-4">
-                          <Link
-                            href={submitHref}
-                            className="inline-flex rounded-2xl bg-slate-950 px-5 py-3 text-sm font-semibold text-white"
-                          >
-                            Submit
-                          </Link>
-                          {submitRequested && submitResult ? (
-                            <div
-                              className={`rounded-2xl px-4 py-3 text-sm ${
-                                submitResult.status === "not-enabled"
-                                  ? "border border-amber-200 bg-amber-50 text-amber-800"
-                                  : "border border-slate-200 bg-slate-50 text-slate-700"
-                              }`}
-                            >
-                              {submitResult.message}
-                            </div>
-                          ) : (
+                        {!applicationDraft.summary.usedRealQuestions ? (
+                          <div className="mt-6 border-t border-line pt-4">
                             <p className="text-xs text-slate-500">
-                              This button uses the current Greenhouse submit service. If submission
-                              is not enabled yet, the page will show the real status instead of
-                              pretending success.
+                              Submission requires the real Greenhouse application fields, so fallback drafts stay review-only.
                             </p>
-                          )}
-                        </div>
-                      </div>
+                          </div>
+                        ) : null}
+                      </>
                     ) : (
                       <div className="space-y-3">
                         <div className="rounded-2xl border border-dashed border-line bg-white p-4 text-sm text-slate-600">

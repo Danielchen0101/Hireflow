@@ -5,7 +5,6 @@ import {
   fetchGreenhouseJobDetail,
   fetchGreenhouseJobs,
   generateGreenhouseApplicationDraft,
-  submitGreenhouseApplication,
 } from "@/lib/greenhouse";
 import { hasSupabaseClientEnv } from "@/lib/env";
 import {
@@ -22,7 +21,6 @@ import type {
   GreenhouseApplicationDraft,
   GreenhouseJobDetail,
   GreenhouseJobSummary,
-  GreenhouseSubmitResult,
   JobMatchRow,
   JobPostRow,
   JobsFilterDefaults,
@@ -30,6 +28,7 @@ import type {
   ProfileRow,
   RankedJob,
   ResumeRow,
+  SavedApplicationAnswerRow,
   UserPreferencesRow,
 } from "@/lib/types";
 import Link from "next/link";
@@ -91,7 +90,6 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   const resolvedSearchParams = (await searchParams) ?? {};
   const selectedGreenhouseJobId = readSearchParamNumber(resolvedSearchParams.greenhouseJobId);
   const draftRequested = readSearchParamValue(resolvedSearchParams.greenhouseDraft) === "1";
-  const submitRequested = readSearchParamValue(resolvedSearchParams.greenhouseSubmit) === "1";
   const selectedStoredJobId = readSearchParamValue(resolvedSearchParams.jobPostId) ?? null;
   const storedDraftRequested = readSearchParamValue(resolvedSearchParams.jobPostDraft) === "1";
   const isLocalQaPreview =
@@ -124,13 +122,6 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
         resume: null,
       })
     : null;
-  const previewGreenhouseSubmitResult =
-    submitRequested && draftRequested && shouldPreparePreviewDraft && previewGreenhouseJobDetail && previewGreenhouseDraft
-      ? await submitGreenhouseApplication({
-          jobId: previewGreenhouseJobDetail.id,
-          draft: previewGreenhouseDraft,
-        })
-      : null;
   const previewIndeedSearch = buildIndeedSearchFromFilters(previewFilters);
 
   if (!hasSupabaseClientEnv() || isLocalQaPreview) {
@@ -180,8 +171,6 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
               selectedJobDetail={previewGreenhouseJobDetail}
               draftRequested={draftRequested}
               applicationDraft={previewGreenhouseDraft}
-              submitRequested={submitRequested}
-              submitResult={previewGreenhouseSubmitResult}
               canGenerateDraft
               draftSupportMessage="Preview mode uses a lightweight draft with no saved profile or resume."
               filterDiagnostics={previewGreenhouseDiagnostics}
@@ -205,7 +194,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   const shouldPrepareGreenhouseDraft =
     greenhouseDetailResult?.status === "ready" && Boolean(greenhouseDetailResult.job);
 
-  const [{ data: jobs }, { data: matches }, { data: applications }, profileResult, preferencesResult, resumeResult] =
+  const [{ data: jobs }, { data: matches }, { data: applications }, profileResult, preferencesResult, resumeResult, answerBankResult] =
     await Promise.all([
     supabase
       .from("job_posts")
@@ -238,6 +227,15 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
           .eq("is_default", true)
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
+    shouldPrepareGreenhouseDraft
+      ? supabase
+          .from("application_answer_bank")
+          .select(
+            "id, user_id, provider, source_type, question_text, normalized_question_key, field_name, field_type, field_group, answer_value, option_labels, provider_job_id, company_name, job_title, learned_at, created_at, updated_at",
+          )
+          .eq("user_id", user.id)
+          .order("updated_at", { ascending: false })
+      : Promise.resolve({ data: [], error: null }),
   ]);
 
   const jobRows = (jobs as JobPostRow[] | null) ?? [];
@@ -246,6 +244,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   const profile = (profileResult.data as ProfileRow | null) ?? null;
   const preferences = (preferencesResult.data as UserPreferencesRow | null) ?? null;
   const defaultResume = (resumeResult.data as ResumeRow | null) ?? null;
+  const learnedAnswers = (answerBankResult.data as SavedApplicationAnswerRow[] | null) ?? [];
   const jobsFilterDefaults: JobsFilterDefaults = buildJobsFilterDefaults(profile, preferences);
   const jobsFilters: JobsFilters = resolveJobsFilters(resolvedSearchParams, jobsFilterDefaults);
   const greenhouseFilterDiagnostics = analyzeGreenhouseJobsFilters(greenhouseJobsResult.jobs, jobsFilters);
@@ -266,7 +265,6 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   const greenhouseJobDetail = (greenhouseDetailResult?.job as GreenhouseJobDetail | null) ?? null;
 
   let greenhouseDraft: GreenhouseApplicationDraft | null = null;
-  let greenhouseSubmitResult: GreenhouseSubmitResult | null = null;
 
   if (shouldPrepareGreenhouseDraft && greenhouseJobDetail) {
     greenhouseDraft = await generateGreenhouseApplicationDraft({
@@ -276,13 +274,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
       preferences,
       email: user.email ?? profile?.email ?? "",
       resume: defaultResume,
-    });
-  }
-
-  if (submitRequested && draftRequested && shouldPrepareGreenhouseDraft && greenhouseJobDetail && greenhouseDraft) {
-    greenhouseSubmitResult = await submitGreenhouseApplication({
-      jobId: greenhouseJobDetail.id,
-      draft: greenhouseDraft,
+      learnedAnswers,
     });
   }
 
@@ -330,8 +322,6 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
             selectedJobDetail={greenhouseJobDetail}
             draftRequested={draftRequested}
             applicationDraft={greenhouseDraft}
-            submitRequested={submitRequested}
-            submitResult={greenhouseSubmitResult}
             canGenerateDraft
             draftSupportMessage="Complete your profile and upload a default resume to improve the generated draft."
             filterDiagnostics={greenhouseFilterDiagnostics}

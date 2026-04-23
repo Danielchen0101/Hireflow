@@ -10,7 +10,9 @@ import type {
   GreenhouseJobDetail,
   GreenhouseJobSummary,
   ProfileRow,
+  ProjectEntry,
   ResumeRow,
+  SavedApplicationAnswerRow,
   UserPreferencesRow,
 } from "@/lib/types";
 import {
@@ -28,6 +30,7 @@ type GeminiContext = {
   preferences: UserPreferencesRow | null;
   resume: ResumeRow | null;
   email: string | null;
+  learnedAnswers?: SavedApplicationAnswerRow[] | null;
 };
 
 type GenerateJobSummaryInput = GeminiContext & {
@@ -68,12 +71,28 @@ const jobSummarySchema = {
       type: Type.ARRAY,
       items: { type: Type.STRING },
     },
+    applicationRequirements: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    writingRequirements: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    documentRequirements: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
     responsibilities: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
     },
     matchReason: { type: Type.STRING },
     redFlags: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    frictionPoints: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
     },
@@ -84,9 +103,13 @@ const jobSummarySchema = {
     "salary",
     "location",
     "topRequirements",
+    "applicationRequirements",
+    "writingRequirements",
+    "documentRequirements",
     "responsibilities",
     "matchReason",
     "redFlags",
+    "frictionPoints",
     "fitScore",
   ],
   propertyOrdering: [
@@ -94,9 +117,13 @@ const jobSummarySchema = {
     "salary",
     "location",
     "topRequirements",
+    "applicationRequirements",
+    "writingRequirements",
+    "documentRequirements",
     "responsibilities",
     "matchReason",
     "redFlags",
+    "frictionPoints",
     "fitScore",
   ],
 } as const;
@@ -466,6 +493,10 @@ function getGeminiApiKey() {
   return apiKey;
 }
 
+function hasGeminiApiKey() {
+  return Boolean(process.env.GEMINI_API_KEY?.trim());
+}
+
 function getGeminiClient() {
   return new GoogleGenAI({
     apiKey: getGeminiApiKey(),
@@ -577,8 +608,130 @@ function buildProjectHighlights(profile: ProfileRow | null) {
   );
 }
 
+function isTechnicalOrProjectRelevant(value: string) {
+  return /(software|engineer|developer|frontend|backend|full stack|full-stack|web|platform|data|analytics|machine learning|\bml\b|\bai\b|automation|debug|testing|api|react|typescript|javascript|python|java|sql|fastapi|project|research|algorithm|backtest|trading|dashboard|github|coursework)/i.test(
+    value,
+  );
+}
+
+function formatProjectEvidence(entry: ProjectEntry) {
+  return [
+    entry.projectName,
+    entry.role,
+    entry.techStack,
+    entry.bulletPoints?.split("\n")[0]?.trim(),
+  ]
+    .filter(Boolean)
+    .join(" - ");
+}
+
+function scoreProjectEvidenceForQuestions(entry: ProjectEntry, questionText: string) {
+  const projectText = formatProjectEvidence(entry);
+  let score = 0;
+
+  if (/(quantitative trading platform|trading platform)/i.test(projectText)) {
+    score += 10;
+  }
+
+  if (/(platform|infrastructure|backend|system|api|service|distributed|cloud|devops|trading|pipeline|architecture)/i.test(projectText)) {
+    score += 8;
+  }
+
+  if (/(python|typescript|javascript|react|node|sql|fastapi|docker|kubernetes|aws|gcp|backend|api|database)/i.test(projectText)) {
+    score += 4;
+  }
+
+  if (/(infrastructure|platform|backend|system)/i.test(questionText) && /(infrastructure|platform|backend|system|api|service|trading)/i.test(projectText)) {
+    score += 8;
+  }
+
+  if (/(project|worked on|built|recent)/i.test(questionText) && /(project|built|developed|implemented|designed)/i.test(projectText)) {
+    score += 4;
+  }
+
+  return score;
+}
+
+function buildRelevantProjectEvidence(profile: ProfileRow | null, questions: Array<{ label: string }>) {
+  const details = profile?.application_profile ?? {};
+  const questionText = questions.map((question) => question.label).join(" ");
+
+  return [...(details.projectEntries ?? [])]
+    .sort((left, right) => scoreProjectEvidenceForQuestions(right, questionText) - scoreProjectEvidenceForQuestions(left, questionText))
+    .map(formatProjectEvidence)
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+function buildQuestionAnswerApplicantSnapshot(
+  context: GeminiContext,
+  questions: Array<{ label: string }>,
+) {
+  const baseSnapshot = buildApplicantSnapshot(context);
+  const technicalExperience = buildExperienceHighlights(context.profile).filter(isTechnicalOrProjectRelevant);
+  const relevantProjectEvidence = buildRelevantProjectEvidence(context.profile, questions);
+  const fallbackProjectHighlights = buildProjectHighlights(context.profile);
+
+  return {
+    name: baseSnapshot.name,
+    major: baseSnapshot.major,
+    education: baseSnapshot.education,
+    skills: baseSnapshot.skills,
+    preferredRoles: baseSnapshot.preferredRoles,
+    relevantSummary: baseSnapshot.resumeSummary,
+    strongestProjectEvidence:
+      relevantProjectEvidence.length > 0 ? relevantProjectEvidence : fallbackProjectHighlights.slice(0, 3),
+    relevantTechnicalExperience: technicalExperience.slice(0, 2),
+    aiAndCodingContext: compactList(
+      [
+        ...relevantProjectEvidence.filter(isTechnicalOrProjectRelevant),
+        ...fallbackProjectHighlights.filter(isTechnicalOrProjectRelevant),
+        ...baseSnapshot.skills.filter(isTechnicalOrProjectRelevant),
+      ],
+      6,
+    ),
+    workEligibility: baseSnapshot.workEligibility,
+    sponsorshipNeed: baseSnapshot.sponsorshipNeed,
+    locationPreference: baseSnapshot.locationPreference,
+    priorApplicationAnswers: baseSnapshot.priorApplicationAnswers,
+  };
+}
+
 function buildStoredJobRequirements(job: AiStoredJobDraftInput) {
   return compactList([...job.skillKeywords, ...job.majorKeywords], 10);
+}
+
+function summarizeApplicationForm(detail: GreenhouseJobDetail | null) {
+  const questions = [
+    ...(detail?.questions ?? []),
+    ...(detail?.demographicQuestions ?? []),
+    ...(detail?.complianceQuestions ?? []),
+  ];
+  const fields = questions.flatMap((question) =>
+    question.fields.map((field) => ({
+      question: question.label,
+      required: question.required,
+      kind: question.kind,
+      fieldName: field.name,
+      fieldType: field.type,
+      optionCount: field.values.length,
+    })),
+  );
+  const normalizedText = fields.map((field) => `${field.question} ${field.fieldName} ${field.fieldType}`).join(" ").toLowerCase();
+
+  return {
+    totalQuestions: questions.length,
+    totalFields: fields.length,
+    requiredQuestions: questions.filter((question) => question.required).length,
+    optionalQuestions: questions.filter((question) => !question.required).length,
+    documentFields: fields.filter((field) => /(file|resume|cover|attachment|upload|document|transcript|portfolio|sample|cv)/i.test(`${field.question} ${field.fieldName} ${field.fieldType}`)),
+    writingFields: fields.filter((field) => /(textarea|describe|tell us|why|how|what|project|worked on|essay|short answer|ai experiment)/i.test(`${field.question} ${field.fieldName} ${field.fieldType}`)),
+    hasWorkEligibility: /(work authorization|authorized to work|sponsorship|visa)/i.test(normalizedText),
+    hasLocationOrRelocation: /(location|relocat|hybrid|remote|office|based in|travel)/i.test(normalizedText),
+    hasSelfIdentification: /(gender|race|ethnicity|veteran|disability|self identify|demographic)/i.test(normalizedText),
+    hasExperienceQuestion: /(years of experience|experience with|worked on|team preference|ai experience|ai experiment|using ai)/i.test(normalizedText),
+    questionSamples: fields.slice(0, 12),
+  };
 }
 
 function buildApplicantSnapshot(context: GeminiContext) {
@@ -615,10 +768,16 @@ function buildApplicantSnapshot(context: GeminiContext) {
     resumeReference: context.resume
       ? `${context.resume.file_name} (${context.resume.storage_path})`
       : null,
+    priorApplicationAnswers: (context.learnedAnswers ?? []).slice(0, 6).map((answer) => ({
+      question: truncate(answer.question_text, 180),
+      answer: truncate(answer.answer_value, 500),
+    })),
   };
 }
 
 function buildJobSnapshot(job: GreenhouseJobSummary | AiStoredJobDraftInput, detail: GreenhouseJobDetail | null) {
+  const applicationForm = summarizeApplicationForm(detail);
+
   if ("companyName" in job) {
     return {
       id: job.id,
@@ -633,6 +792,7 @@ function buildJobSnapshot(job: GreenhouseJobSummary | AiStoredJobDraftInput, det
       metadata: [],
       description: truncate(stripHtml(job.description), 6000),
       applicationQuestions: [],
+      applicationForm,
     };
   }
 
@@ -652,9 +812,9 @@ function buildJobSnapshot(job: GreenhouseJobSummary | AiStoredJobDraftInput, det
     })),
     description: truncate(stripHtml(detail?.content ?? job.content), 6000),
     applicationQuestions: [
-      ...(detail?.locationQuestions ?? []),
       ...(detail?.questions ?? []),
       ...(detail?.demographicQuestions ?? []),
+      ...(detail?.complianceQuestions ?? []),
     ]
       .slice(0, 8)
       .map((question) => ({
@@ -662,6 +822,7 @@ function buildJobSnapshot(job: GreenhouseJobSummary | AiStoredJobDraftInput, det
         required: question.required,
         fieldNames: question.fields.map((field) => field.name).filter(Boolean),
       })),
+    applicationForm,
   };
 }
 
@@ -784,9 +945,13 @@ function normalizeJobSummaryPayload(value: unknown): AiJobSummary {
     salary: readNullableString(value.salary),
     location: readNullableString(value.location),
     topRequirements: readStringArray(value.topRequirements, 5),
+    applicationRequirements: readStringArray(value.applicationRequirements, 6),
+    writingRequirements: readStringArray(value.writingRequirements, 4),
+    documentRequirements: readStringArray(value.documentRequirements, 4),
     responsibilities: readStringArray(value.responsibilities, 5),
     matchReason: readString(value.matchReason),
     redFlags: readStringArray(value.redFlags, 4),
+    frictionPoints: readStringArray(value.frictionPoints, 4),
     fitScore: normalizeFitScore(value.fitScore),
   };
 }
@@ -1712,10 +1877,71 @@ async function generateStructuredJson<T>({
   }
 }
 
+function buildJobSummaryFallback(input: GenerateJobSummaryInput): AiJobSummary {
+  const snapshot = buildJobSnapshot(input.job, input.detail);
+
+  return {
+    summary: `AI job summary is unavailable right now. Review the role details for ${input.job.title} directly.`,
+    salary: null,
+    location: snapshot.location || null,
+    topRequirements: snapshot.structuredRequirements.slice(0, 5),
+    applicationRequirements: [
+      `${snapshot.applicationForm.requiredQuestions} required application question${snapshot.applicationForm.requiredQuestions === 1 ? "" : "s"} detected.`,
+      snapshot.applicationForm.hasWorkEligibility ? "Includes work authorization or sponsorship screening." : null,
+      snapshot.applicationForm.hasLocationOrRelocation ? "Includes location, relocation, travel, or work-mode screening." : null,
+      snapshot.applicationForm.hasSelfIdentification ? "Includes demographic or self-identification questions." : null,
+    ].filter((item): item is string => Boolean(item)),
+    writingRequirements: snapshot.applicationForm.writingFields.length > 0
+      ? [`${snapshot.applicationForm.writingFields.length} open-ended writing field${snapshot.applicationForm.writingFields.length === 1 ? "" : "s"} detected.`]
+      : [],
+    documentRequirements: snapshot.applicationForm.documentFields.length > 0
+      ? [`${snapshot.applicationForm.documentFields.length} document upload field${snapshot.applicationForm.documentFields.length === 1 ? "" : "s"} detected.`]
+      : [],
+    responsibilities: snapshot.structuredResponsibilities.slice(0, 5),
+    matchReason: "Profile-backed job details are still available even while AI summarization is unavailable.",
+    redFlags: [],
+    frictionPoints: snapshot.applicationForm.requiredQuestions > 0
+      ? ["Review required application fields before submitting."]
+      : [],
+    fitScore: 0,
+  };
+}
+
+function buildApplicationDraftFallback(input: GenerateApplicationDraftInput): AiApplicationDraft {
+  const applicant = buildApplicantSnapshot(input);
+
+  return {
+    headline: `Draft apply for ${input.job.title}`,
+    whyInterested:
+      "AI drafting is unavailable right now. Review your profile-backed draft answers and fill any missing fields before submitting.",
+    whyFit:
+      "Saved profile, resume, and document data are still loaded where exact matches exist. Unanswered or uncertain fields remain editable for review.",
+    topMatchingSkills: compactList([...applicant.skills, ...applicant.preferredRoles], 6),
+    resumeHighlights: compactList(
+      [
+        applicant.resumeSummary,
+        ...applicant.experience,
+        ...applicant.projects,
+        applicant.education,
+      ],
+      4,
+    ),
+    shortAnswers: [],
+    coverLetter: null,
+  };
+}
+
 export async function generateJobSummary(input: GenerateJobSummaryInput): Promise<AiJobSummary> {
+  if (!hasGeminiApiKey()) {
+    return buildJobSummaryFallback(input);
+  }
+
   const prompt = [
-    "Summarize this job for a quick details panel.",
-    "Focus on summary, salary if explicitly present, normalized location, top requirements, key responsibilities, match reason, red flags, and a fit score from 0 to 100.",
+    "Summarize this job and its full application process for a quick details panel.",
+    "Scan the job description, metadata, application questions, required vs optional fields, document upload requirements, and custom screening questions.",
+    "Do not copy the full application questions verbatim. Summarize what the application asks for and what the user should expect.",
+    "Cover role summary, top role requirements, application requirements, writing requirements, document requirements, responsibilities, match reason, friction points, red flags, and a fit score from 0 to 100.",
+    "Call out work eligibility, sponsorship, location, relocation, self-identification, disability, years of experience, team preference, AI experience, or custom questions when present.",
     "Optimize for an entry-level or internship applicant.",
     "If salary is missing, return null.",
     "If location is unclear, use the best normalized location from the provided job data or null.",
@@ -1738,6 +1964,10 @@ export async function generateJobSummary(input: GenerateJobSummaryInput): Promis
 export async function generateApplicationDraft(
   input: GenerateApplicationDraftInput,
 ): Promise<AiApplicationDraft> {
+  if (!hasGeminiApiKey()) {
+    return buildApplicationDraftFallback(input);
+  }
+
   const prompt = [
     "Draft concise job application copy for this role.",
     "Write for an entry-level or internship applicant using plain professional language.",
@@ -1785,16 +2015,41 @@ export async function generateApplicationQuestionAnswers(
     return {};
   }
 
+  if (!hasGeminiApiKey()) {
+    return {};
+  }
+
+  const questionText = input.questions.map((question) => question.label).join(" ");
+  const isProjectAnswerQuestion = /(project|worked on|built|example|infrastructure|platform|backend|system)/i.test(
+    questionText,
+  );
+
   const prompt = [
     "Draft concise application answers for specific employer questions.",
     "Use only the saved applicant context and the job context.",
-    "If a question cannot be answered safely from the provided information, return null for that question.",
+    "If direct matching experience is limited, write an honest answer that connects adjacent saved education, projects, work history, skills, or prior answers to the question.",
     "Do not invent years of experience, certifications, sponsorship, work authorization, relocation, salary expectations, or unavailable facts.",
-    "Keep each answer short, professional, and application-ready.",
+    "Use prior submitted answers as tone/style guidance when available, but do not copy facts unless they are supported by the applicant context.",
+    "Keep each answer concise, natural, professional, specific, tailored, and ready to submit after light review. Avoid robotic templates.",
+    "Answer the question directly in the applicant's voice. Never use meta phrasing like \"Based on my saved background\", \"The most relevant context is\", \"I would frame it\", \"I would use that example\", \"I would describe it as\", or \"If I were describing\".",
+    "Prefer relevance over coverage. Do not dump the whole profile. Choose only one or two strongest pieces of evidence that directly answer the question and ignore weakly related items.",
+    "For AI, coding, experiment, or technical workflow questions, prefer technical projects, coding/debugging workflows, AI-assisted research/planning, coursework, and project experiments. Do not foreground unrelated service, cafeteria, front-desk, or fitness-desk work unless the question clearly asks for it.",
+    "For all open-ended answers, use this shape by default: first sentence directly answers the question; next one or two sentences give one concrete relevant example; final sentence explains what the applicant did, learned, checked, or why it mattered.",
+    "Apply this same quality bar across project questions, experience questions, tell-us-about-yourself prompts, why-this-role or why-this-team questions, workflow or problem-solving questions, AI-usage questions, and other open-ended application answers.",
+    isProjectAnswerQuestion
+      ? "For project, platform, infrastructure, backend, or system questions, choose exactly one strongest relevant technical project from strongestProjectEvidence. Do not combine multiple jobs or projects in one answer."
+      : null,
+    isProjectAnswerQuestion
+      ? "For those project-style questions, write 3 to 5 sentences: sentence 1 names the project and what it was, sentence 2 explains the problem it solved, sentence 3 explains what the applicant built or owned, sentence 4 mentions the stack or technical challenge, and sentence 5 gives the result or what the applicant learned."
+      : null,
+    isProjectAnswerQuestion
+      ? "Never mention unrelated service, kitchen, room-monitor, or front-desk work in a technical project answer unless the employer explicitly asks for it."
+      : null,
+    "Write the final answer only. Do not explain how you selected context.",
     "Return JSON only.",
     "",
     "Applicant context:",
-    JSON.stringify(buildApplicantSnapshot(input), null, 2),
+    JSON.stringify(buildQuestionAnswerApplicantSnapshot(input, input.questions), null, 2),
     "",
     "Job context:",
     JSON.stringify(buildJobSnapshot(input.job, input.detail), null, 2),

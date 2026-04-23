@@ -212,6 +212,8 @@ export type ApplicationWithJobRow = ApplicationRow & {
 export type GreenhouseJobFieldOption = {
   value: string;
   label: string;
+  optionId?: number | null;
+  freeForm?: boolean;
 };
 
 export type GreenhouseJobField = {
@@ -223,6 +225,8 @@ export type GreenhouseJobField = {
 export type GreenhouseJobQuestion = {
   label: string;
   required: boolean;
+  kind: "standard" | "location" | "demographic" | "compliance";
+  questionId?: number | null;
   fields: GreenhouseJobField[];
 };
 
@@ -248,6 +252,7 @@ export type GreenhouseJobDetail = GreenhouseJobSummary & {
   questions: GreenhouseJobQuestion[];
   locationQuestions: GreenhouseJobQuestion[];
   demographicQuestions: GreenhouseJobQuestion[];
+  complianceQuestions: GreenhouseJobQuestion[];
 };
 
 export type GreenhouseJobsResult = {
@@ -298,6 +303,8 @@ export type DraftApplyFieldGroup =
 export type DraftApplyAnswerSource =
   | "exact_profile_match"
   | "similar_profile_match"
+  | "exact_submitted_application_match"
+  | "similar_submitted_application_match"
   | "ai_generated"
   | "blank";
 
@@ -306,10 +313,14 @@ export type DraftApplyConfidence = "high" | "medium" | "low";
 export type DraftApplyField = {
   id: string;
   label: string;
+  fieldName: string;
   type: DraftApplyFieldType;
   required: boolean;
   options: GreenhouseJobFieldOption[];
   rawQuestion: string;
+  normalizedQuestionKey: string;
+  questionKind: GreenhouseJobQuestion["kind"];
+  questionId?: number | null;
   group: DraftApplyFieldGroup;
   prefilledValue: string | null;
   answerSource: DraftApplyAnswerSource;
@@ -355,8 +366,33 @@ export type GreenhouseApplicationDraft = {
 };
 
 export type GreenhouseSubmitResult = {
-  status: "not-configured" | "not-enabled";
+  status: "submitted" | "failed" | "not-configured";
   message: string;
+};
+
+export type SavedApplicationAnswerSourceType =
+  | "profile"
+  | "submitted_application"
+  | "ai_generated";
+
+export type SavedApplicationAnswerRow = {
+  id: string;
+  user_id: string;
+  provider: string;
+  source_type: SavedApplicationAnswerSourceType;
+  question_text: string;
+  normalized_question_key: string;
+  field_name: string | null;
+  field_type: string;
+  field_group: string | null;
+  answer_value: string;
+  option_labels: string[];
+  provider_job_id: string | null;
+  company_name: string | null;
+  job_title: string | null;
+  learned_at: string;
+  created_at: string;
+  updated_at: string;
 };
 
 export type JobMajorSlug =
@@ -396,9 +432,13 @@ export type AiJobSummary = {
   salary: string | null;
   location: string | null;
   topRequirements: string[];
+  applicationRequirements: string[];
+  writingRequirements: string[];
+  documentRequirements: string[];
   responsibilities: string[];
   matchReason: string;
   redFlags: string[];
+  frictionPoints: string[];
   fitScore: number;
 };
 
